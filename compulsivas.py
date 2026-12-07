@@ -1092,40 +1092,70 @@ def page_cobros():
         ("Cobrado en la quincena", money(sum(r["abonado_q"] for r in filas)), "green"),
     ])
 
-    if not pendientes:
-        st.success("🎉 ¡Todo al día! Ningún cliente con saldo está pendiente esta quincena.")
-    else:
-        st.caption(f"Cuotas por cobrar en esta quincena: **{money(cuotas_pend)}**")
-        dias = (hoy - ini).days
-        for r in pendientes:
-            if dias == 0:
-                estado, tono = "Toca cobrar hoy", "amber"
-            elif dias < 5:
-                estado, tono = f"Pendiente · {dias} d", "amber"
-            else:
-                estado, tono = f"Atrasado {dias} días", "red"
-            with st.container(border=True):
-                st.markdown(flat(
-                    f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
-                    f'<span class="badge {tono}">{h(estado)}</span></div>'
-                    f'<div class="cgrid">'
-                    f'<div><small>Cuota quincenal</small><b>{h(money(r["cuota_quincenal"]))}</b></div>'
-                    f'<div><small>Saldo total</small><b>{h(money(r["saldo"]))}</b></div>'
-                    f'<div><small>Último abono</small><b>{fecha_corta(r["ultimo_abono"])}</b></div></div>'),
-                    unsafe_allow_html=True)
-                b1, b2 = st.columns(2)
-                b1.button("💵 Registrar abono", key=f"ab_{r['id']}", type="primary",
-                          on_click=ir_a_pago, args=(r["id"],))
-                b2.link_button("📲 Enviar recordatorio por WhatsApp",
-                               wa_link(r["telefono"], texto_recordatorio(r, n)))
+    sin_deuda = [r for r in filas if r["saldo"] <= 0.005]
+    t_pend, t_pago, t_deben, t_cero = st.tabs([
+        f"🔴 No han pagado ({len(pendientes)})", f"✅ Ya pagaron ({len(al_dia)})",
+        f"💳 Todos los que deben ({len(con_saldo)})", f"🎉 Sin deuda ({len(sin_deuda)})"])
 
-    if al_dia:
-        with st.expander(f"✅ Clientes que ya abonaron esta quincena ({len(al_dia)})"):
-            for r in al_dia:
-                st.markdown(flat(
-                    f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
-                    f'<span class="badge green">Abonó {h(money(r["abonado_q"]))}</span></div>'),
-                    unsafe_allow_html=True)
+    with t_pend:
+        st.caption("Clientes con saldo que todavía no han abonado en la quincena actual.")
+        if not pendientes:
+            st.success("🎉 ¡Todo al día! Ningún cliente con saldo está pendiente esta quincena.")
+        else:
+            st.caption(f"Cuotas por cobrar en esta quincena: **{money(cuotas_pend)}**")
+            dias = (hoy - ini).days
+            for r in pendientes:
+                if dias == 0:
+                    estado, tono = "Toca cobrar hoy", "amber"
+                elif dias < 5:
+                    estado, tono = f"Pendiente · {dias} d", "amber"
+                else:
+                    estado, tono = f"Atrasado {dias} días", "red"
+                with st.container(border=True):
+                    st.markdown(flat(
+                        f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
+                        f'<span class="badge {tono}">{h(estado)}</span></div>'
+                        f'<div class="cgrid">'
+                        f'<div><small>Cuota quincenal</small><b>{h(money(r["cuota_quincenal"]))}</b></div>'
+                        f'<div><small>Saldo total</small><b>{h(money(r["saldo"]))}</b></div>'
+                        f'<div><small>Último abono</small><b>{fecha_corta(r["ultimo_abono"])}</b></div></div>'),
+                        unsafe_allow_html=True)
+                    b1, b2 = st.columns(2)
+                    b1.button("💵 Registrar abono", key=f"ab_{r['id']}", type="primary",
+                              on_click=ir_a_pago, args=(r["id"],))
+                    b2.link_button("📲 Enviar recordatorio por WhatsApp",
+                                   wa_link(r["telefono"], texto_recordatorio(r, n)))
+
+
+    with t_pago:
+        if not al_dia:
+            st.info("Nadie con saldo ha abonado todavía en esta quincena.")
+        for r in al_dia:
+            st.markdown(flat(
+                f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
+                f'<span class="badge green">Abonó {h(money(r["abonado_q"]))}</span></div>'),
+                unsafe_allow_html=True)
+
+    with t_deben:
+        if not con_saldo:
+            st.success("Ningún cliente tiene saldo pendiente.")
+        else:
+            df = pd.DataFrame([{
+                "Cliente": r["nombre"], "Debe": money(r["saldo"]), "Cuota": money(r["cuota_quincenal"]),
+                "Quincena actual": "✅ Pagó" if r["abonado_q"] > 0 else "🔴 No ha pagado",
+                "Último abono": fecha_corta(r["ultimo_abono"])}
+                for r in sorted(con_saldo, key=lambda x: -x["saldo"])])
+            st.dataframe(df, hide_index=True, use_container_width=True)
+            st.download_button("⬇️ Descargar lista (CSV)", df.to_csv(index=False).encode("utf-8-sig"),
+                               f"clientes_que_deben_{hoy:%Y_%m_%d}.csv", "text/csv", key="dl_deben")
+
+    with t_cero:
+        if not sin_deuda:
+            st.info("Todos los clientes tienen saldo pendiente.")
+        for r in sin_deuda:
+            st.markdown(flat(
+                f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
+                f'<span class="badge green">Sin deuda</span></div>'), unsafe_allow_html=True)
 
 
 # ── Clientes y expedientes ──────────────────────────────────────

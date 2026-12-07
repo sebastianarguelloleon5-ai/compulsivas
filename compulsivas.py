@@ -65,6 +65,8 @@ def h(s):
 # ═══════════════════════════════════════════════════════════════
 # Base de datos
 # ═══════════════════════════════════════════════════════════════
+ALFA_CODIGO = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # sin 0/O/1/I/L para no confundir
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS config (clave TEXT PRIMARY KEY, valor TEXT);
 
@@ -74,7 +76,13 @@ CREATE TABLE IF NOT EXISTS clientes (
     telefono TEXT DEFAULT '',
     cuota_quincenal REAL NOT NULL DEFAULT 0,
     creado TEXT NOT NULL,
-    token TEXT
+    token TEXT,
+    codigo TEXT
+);
+
+CREATE TABLE IF NOT EXISTS accesos_fallidos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS productos (
@@ -211,6 +219,17 @@ def init_db():
         if "token" not in ccols:
             c.execute("ALTER TABLE clientes ADD COLUMN token TEXT")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cli_token ON clientes(token)")
+        if "codigo" not in ccols:
+            c.execute("ALTER TABLE clientes ADD COLUMN codigo TEXT")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cli_codigo ON clientes(codigo)")
+        usados = {r[0] for r in c.execute("SELECT codigo FROM clientes WHERE codigo IS NOT NULL")}
+        for (cid_,) in c.execute("SELECT id FROM clientes WHERE codigo IS NULL OR codigo=''").fetchall():
+            while True:
+                nuevo = "".join(secrets.choice(ALFA_CODIGO) for _ in range(6))
+                if nuevo not in usados:
+                    break
+            usados.add(nuevo)
+            c.execute("UPDATE clientes SET codigo=? WHERE id=?", (nuevo, cid_))
         pcols = {r[1] for r in c.execute("PRAGMA table_info(productos)")}
         if "visible" not in pcols:
             c.execute("ALTER TABLE productos ADD COLUMN visible INTEGER NOT NULL DEFAULT 1")
@@ -1770,7 +1789,7 @@ def bloque_enlace_catalogo(prefijo):
                 "(la que te da Streamlit al publicarla, por ejemplo https://compulsivas.streamlit.app).")
         return
     st.code(link, language=None)
-    st.caption("Copia este enlace y envíalo a tus clientes. Solo ven el catálogo, nunca tus cuentas.")
+    st.caption("Copia este enlace y envíalo a tus clientes. Muestra primero «Cliente de crédito» o «Cliente»; nunca ven las cuentas de otros.")
     c1, c2 = st.columns(2)
     c1.link_button("👁️ Ver catálogo", link)
     texto = (f"Hola 👋 Te comparto el catálogo de {CFG['nombre_negocio']}. "
@@ -1937,14 +1956,121 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
 
 def page_catalogo():
     st.markdown(CSS_PUBLICO, unsafe_allow_html=True)
+    cid = st.session_state.get("cli_id")
+    if cid and q1("SELECT 1 FROM clientes WHERE id=?", (cid,)):
+        return portal_cliente(cid, con_salir=True)
+    if st.session_state.get("modo_cat") == "visita":
+        cabecera_publica()
+        if st.button("← Volver al inicio", key="vis_volver"):
+            cerrar_sesion_cliente()
+            st.rerun()
+        return catalogo_contenido()
+    pantalla_entrada()
 
+
+# ── Código del cliente y pantalla de entrada ────────────────────
+def _codigo_nuevo():
+    while True:
+        c = "".join(secrets.choice(ALFA_CODIGO) for _ in range(6))
+        if not q1("SELECT 1 FROM clientes WHERE codigo=?", (c,)):
+            return c
+
+
+def codigo_cliente(cid):
+    r = q1("SELECT codigo FROM clientes WHERE id=?", (cid,))
+    if r and r["codigo"]:
+        return r["codigo"]
+    c = _codigo_nuevo()
+    ex("UPDATE clientes SET codigo=? WHERE id=?", (c, cid))
+    return c
+
+
+def regenerar_codigo(cid):
+    ex("UPDATE clientes SET codigo=? WHERE id=?", (_codigo_nuevo(), cid))
+    flash("Código nuevo generado. El anterior dejó de funcionar.")
+
+
+def fmt_codigo(c):
+    return f"{c[:3]}-{c[3:]}" if len(c) == 6 else c
+
+
+MAX_FALLOS, VENTANA_FALLOS = 8, 15 * 60  # 8 intentos fallidos cada 15 min (para todos)
+
+
+def intentos_bloqueado():
+    import time
+    ex("DELETE FROM accesos_fallidos WHERE ts<?", (time.time() - VENTANA_FALLOS,))
+    n = q1("SELECT COUNT(*) AS n FROM accesos_fallidos")["n"]
+    return n >= MAX_FALLOS
+
+
+def registrar_fallo():
+    import time
+    ex("INSERT INTO accesos_fallidos(ts) VALUES (?)", (time.time(),))
+
+
+def validar_codigo(texto):
+    """Devuelve el id del cliente o None."""
+    limpio = re.sub(r"[^A-Za-z0-9]", "", texto or "").upper()
+    if len(limpio) != 6:
+        return None
+    r = q1("SELECT id FROM clientes WHERE codigo=?", (limpio,))
+    return r["id"] if r else None
+
+
+def cabecera_publica():
     logo = logo_uri()
     img = '<img src="' + logo + '" alt="logo">' if logo else ""
-    st.markdown(flat(
-        f'<div class="cat-head">{img}'
-        f'<h1>{h(CFG["nombre_negocio"])}</h1>'
-        f'<p>{h(CFG["ubicacion"])}</p></div>'), unsafe_allow_html=True)
-    catalogo_contenido()
+    st.markdown(flat(f'<div class="cat-head">{img}<h1>{h(CFG["nombre_negocio"])}</h1>'
+                     f'<p>{h(CFG["ubicacion"])}</p></div>'), unsafe_allow_html=True)
+
+
+def cerrar_sesion_cliente():
+    for k in ("cli_id", "modo_cat", "cat_cart", "cat_nombre", "cat_confirmado"):
+        st.session_state.pop(k, None)
+
+
+def pantalla_entrada():
+    cabecera_publica()
+    st.markdown("<h3 style='text-align:center'>¿Cómo quieres entrar?</h3>", unsafe_allow_html=True)
+    if st.session_state.get("modo_entrada") == "credito":
+        with st.form("form_codigo"):
+            st.markdown("**💳 Cliente de crédito**")
+            cod = st.text_input("Escribe tu código de cliente", max_chars=10, placeholder="Ej: K7M-4PX")
+            ok = st.form_submit_button("Entrar a mi cuenta", type="primary")
+        if ok:
+            if intentos_bloqueado():
+                st.error("Demasiados intentos fallidos. Espera unos minutos e inténtalo de nuevo.")
+            else:
+                cid = validar_codigo(cod)
+                if cid:
+                    st.session_state["cli_id"] = cid
+                    st.session_state.pop("modo_entrada", None)
+                    st.rerun()
+                else:
+                    registrar_fallo()
+                    st.error("Código no válido. Revísalo o pídeselo al negocio.")
+        if CFG["whatsapp_negocio"]:
+            st.link_button("💬 No tengo mi código, pedirlo al negocio", wa_link(
+                CFG["whatsapp_negocio"], "Hola, necesito mi código de cliente para ver mi cuenta."))
+        if st.button("← Volver"):
+            st.session_state.pop("modo_entrada", None)
+            st.rerun()
+    else:
+        c1, c2 = st.columns(2)
+        with c1.container(border=True):
+            st.markdown("### 💳 Cliente de crédito")
+            st.caption("Ya tengo cuenta: veo mi saldo, pedidos y recibos.")
+            if st.button("Entrar con mi código", type="primary", key="ent_cred", use_container_width=True):
+                st.session_state["modo_entrada"] = "credito"
+                st.rerun()
+        with c2.container(border=True):
+            st.markdown("### 🛍️ Cliente")
+            st.caption("Solo quiero ver el catálogo y pedir por WhatsApp.")
+            if st.button("Ver catálogo", key="ent_vis", use_container_width=True):
+                st.session_state["modo_cat"] = "visita"
+                st.rerun()
+    st.markdown('<div class="cat-lema">' + h(CFG["lema"]) + '</div>', unsafe_allow_html=True)
 
 
 # ── Panel del cliente (enlace personal) ─────────────────────────
@@ -1973,6 +2099,17 @@ def linea_link(cid):
 
 
 def bloque_enlace_cliente(cid, r):
+    cod = fmt_codigo(codigo_cliente(cid))
+    st.markdown(f"**Código de cliente:** `{cod}`")
+    cat = url_catalogo()
+    if cat:
+        st.caption("El cliente abre el enlace del catálogo, toca «Cliente de crédito» y escribe este código.")
+        msg = (f"Hola {r['nombre']} 👋 Te saluda {CFG['nombre_negocio']}. Entra aquí: {cat}\n"
+               f"Toca «Cliente de crédito» y escribe tu código: *{cod}*\n"
+               f"✨ _{CFG['lema'].strip('¡!')}_ ✨")
+        boton_whatsapp(msg, r["telefono"], "📲 Enviar código y enlace por WhatsApp")
+    st.button("🔄 Generar código nuevo", key=f"regen_cod_{cid}", on_click=regenerar_codigo, args=(cid,),
+              help="El código anterior dejará de funcionar.")
     link = link_cliente(cid)
     if not link:
         st.info("Para generar el enlace personal, escribe la **Dirección pública de la app** en Configuración.")
@@ -2011,11 +2148,7 @@ def tarjeta_pedido_cliente(pd_):
 
 def page_portal(token):
     st.markdown(CSS_PUBLICO, unsafe_allow_html=True)
-    logo = logo_uri()
-    img = '<img src="' + logo + '" alt="logo">' if logo else ""
-    st.markdown(flat(f'<div class="cat-head">{img}<h1>{h(CFG["nombre_negocio"])}</h1>'
-                     f'<p>{h(CFG["ubicacion"])}</p></div>'), unsafe_allow_html=True)
-
+    cabecera_publica()
     cli = q1("SELECT id FROM clientes WHERE token=?", (token,)) if len(token) >= 8 else None
     if not cli:
         st.warning("Este enlace no es válido o ya fue renovado. Pídele uno nuevo al negocio.")
@@ -2023,7 +2156,16 @@ def page_portal(token):
             st.link_button("💬 Escribir al negocio", wa_link(CFG["whatsapp_negocio"],
                            "Hola, necesito un enlace nuevo para ver mi cuenta."), type="primary")
         return
-    cid = cli["id"]
+    portal_cliente(cli["id"], con_salir=False, cabecera=False)
+
+
+def portal_cliente(cid, con_salir=True, cabecera=True):
+    if cabecera:
+        cabecera_publica()
+    if con_salir:
+        if st.button("Cerrar sesión", key="pt_salir", icon=":material/logout:"):
+            cerrar_sesion_cliente()
+            st.rerun()
     hoy = ahora().date()
     ini, fin, n = quincena(hoy)
     r = resumen_clientes(ini, fin, cid)[0]

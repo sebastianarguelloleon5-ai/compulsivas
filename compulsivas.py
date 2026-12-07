@@ -3,6 +3,7 @@ Compulsivas Showroom — Panel de Administración
 Clientes · Pedidos · Compras · Abonos · Cobros · Gastos · Inventario · Reportes
 Streamlit + SQLite.   Ejecutar:  streamlit run compulsivas.py
 """
+import base64
 import calendar
 import html
 import io
@@ -11,6 +12,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import quote
 
 import pandas as pd
@@ -37,7 +39,11 @@ DEFAULTS = {
     "zona_horaria": "America/Costa_Rica",
     "pais_telefono": "506",
     "pin": "",
+    "url_publica": "",
+    "whatsapp_negocio": "",
+    "ubicacion": "",
 }
+LOGO_PATH = Path(__file__).parent / "assets" / "logo.jpg"
 # (nombre, icono material) — mismo orden que el menú de la imagen
 PAGES = [("Inicio", "home"), ("Clientes", "group"), ("Pedidos", "assignment"),
          ("Compras", "toll"), ("Abonos", "attach_money"), ("Cobros", "sell"),
@@ -70,7 +76,8 @@ CREATE TABLE IF NOT EXISTS productos (
     categoria TEXT DEFAULT '',
     precio REAL NOT NULL DEFAULT 0,
     stock INTEGER NOT NULL DEFAULT 0,
-    imagen BLOB
+    imagen BLOB,
+    visible INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS pagos (
@@ -185,6 +192,9 @@ def init_db():
         for col in ("cliente_id", "pedido_id"):
             if col not in cols:
                 c.execute(f"ALTER TABLE ventas_contado ADD COLUMN {col} INTEGER")
+        pcols = {r[1] for r in c.execute("PRAGMA table_info(productos)")}
+        if "visible" not in pcols:
+            c.execute("ALTER TABLE productos ADD COLUMN visible INTEGER NOT NULL DEFAULT 1")
     return True
 
 
@@ -1230,6 +1240,8 @@ def page_gastos():
 # ── Inventario ──────────────────────────────────────────────────
 def page_inventario():
     titulo("Inventario", "Catálogo de productos y stock disponible")
+    with st.expander("🔗 Enlace del catálogo para tus clientes"):
+        bloque_enlace_catalogo("inv")
     with st.expander("➕ Nuevo producto"):
         with st.form("nuevo_prod", clear_on_submit=True):
             nombre = st.text_input("Nombre")
@@ -1238,12 +1250,13 @@ def page_inventario():
             precio = c1.number_input("Precio", min_value=0.0, step=1000.0)
             stock = c2.number_input("Stock disponible", min_value=0, step=1)
             foto = st.file_uploader("Imagen (opcional)", type=["png", "jpg", "jpeg", "webp"])
+            visible = st.checkbox("Mostrar en el catálogo para clientes", value=True)
             if st.form_submit_button("Guardar producto", type="primary"):
                 if not nombre.strip():
                     st.error("Escribe el nombre del producto.")
                 else:
-                    ex("INSERT INTO productos(nombre, categoria, precio, stock, imagen) VALUES (?,?,?,?,?)",
-                       (nombre.strip(), cat.strip(), precio, int(stock), procesar_imagen(foto)))
+                    ex("INSERT INTO productos(nombre, categoria, precio, stock, imagen, visible) VALUES (?,?,?,?,?,?)",
+                       (nombre.strip(), cat.strip(), precio, int(stock), procesar_imagen(foto), int(visible)))
                     flash(f"Producto «{nombre.strip()}» agregado.")
                     st.rerun()
 
@@ -1288,6 +1301,8 @@ def page_inventario():
                     sk = e2.number_input("Stock", min_value=0, step=1, value=int(p["stock"]))
                     nueva = st.file_uploader("Cambiar imagen", type=["png", "jpg", "jpeg", "webp"],
                                              key=f"img_{p['id']}")
+                    vis = st.checkbox("Mostrar en el catálogo para clientes", value=bool(p["visible"]),
+                                      key=f"vis_{p['id']}")
                     conf = st.checkbox("Confirmo eliminar este producto")
                     g, e = st.columns(2)
                     guardar = g.form_submit_button("Guardar", type="primary")
@@ -1296,9 +1311,9 @@ def page_inventario():
                         if not n.strip():
                             st.error("El nombre no puede quedar vacío.")
                         else:
-                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, "
+                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, visible=?, "
                                "imagen=COALESCE(?, imagen) WHERE id=?",
-                               (n.strip(), cg.strip(), pr, int(sk), procesar_imagen(nueva), p["id"]))
+                               (n.strip(), cg.strip(), pr, int(sk), int(vis), procesar_imagen(nueva), p["id"]))
                             flash("Producto actualizado.")
                             st.rerun()
                     if borrar:
@@ -1379,6 +1394,154 @@ def page_reportes():
                             key=f"exp_{nombre}")
 
 
+# ── Catálogo público (el enlace que se envía a los clientes) ────
+def url_catalogo():
+    base = (CFG.get("url_publica") or "").strip().rstrip("/")
+    return f"{base}/?catalogo=1" if base else ""
+
+
+def bloque_enlace_catalogo(prefijo):
+    link = url_catalogo()
+    if not link:
+        st.info("Para generar el enlace, escribe la **Dirección pública de la app** en Configuración "
+                "(la que te da Streamlit al publicarla, por ejemplo https://compulsivas.streamlit.app).")
+        return
+    st.code(link, language=None)
+    st.caption("Copia este enlace y envíalo a tus clientes. Solo ven el catálogo, nunca tus cuentas.")
+    c1, c2 = st.columns(2)
+    c1.link_button("👁️ Ver catálogo", link)
+    texto = (f"Hola 👋 Te comparto el catálogo de {CFG['nombre_negocio']}. "
+             f"Mira los productos y haz tu pedido por WhatsApp: {link}")
+    c2.link_button("📲 Compartir por WhatsApp", f"https://wa.me/?text={quote(texto)}")
+    if not CFG["pin"]:
+        st.warning("Tu app no tiene PIN: quien conozca la dirección también podría entrar al panel de "
+                   "administración. Define un PIN en Configuración.")
+
+
+def logo_uri():
+    try:
+        return "data:image/jpeg;base64," + base64.b64encode(LOGO_PATH.read_bytes()).decode()
+    except OSError:
+        return ""
+
+
+def cat_cambiar(pid, delta, maximo):
+    carro = st.session_state.setdefault("cat_cart", {})
+    nuevo = max(0, min(carro.get(pid, 0) + delta, maximo))
+    if nuevo:
+        carro[pid] = nuevo
+    else:
+        carro.pop(pid, None)
+
+
+def page_catalogo():
+    st.markdown("""<style>
+    [data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],[data-testid="stToolbar"],
+    [data-testid="stHeader"],footer{display:none!important}
+    .block-container{max-width:760px;padding-top:.6rem}
+    .cat-head{text-align:center}
+    .cat-head img{width:100%;max-width:360px;border-radius:26px;box-shadow:0 8px 24px rgba(216,27,120,.18)}
+    .cat-head h1{font-family:'Playfair Display',serif;color:#a80f58;margin:.5rem 0 0;font-size:1.9rem}
+    .cat-head p{opacity:.75;margin:0 0 .8rem}
+    .cat-sec{font-family:'Playfair Display',serif;font-weight:700;font-size:1.35rem;color:#a80f58;
+      margin:1.2rem 0 .4rem;border-bottom:1.5px solid #f6bfdc;padding-bottom:.2rem}
+    .cat-name{font-weight:600;line-height:1.25;min-height:2.5em}
+    .cat-price{font-weight:700;color:#c2185b;font-size:1.1rem}
+    .cat-out{color:#dc2626;font-weight:600}
+    .st-key-catgrid [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;gap:.6rem}
+    .st-key-catgrid [data-testid="stColumn"],.st-key-catgrid [data-testid="column"]{min-width:0!important;
+      flex:1 1 0!important;width:auto!important}
+    </style>""", unsafe_allow_html=True)
+
+    logo = logo_uri()
+    img = '<img src="' + logo + '" alt="logo">' if logo else ""
+    st.markdown(flat(
+        f'<div class="cat-head">{img}'
+        f'<h1>{h(CFG["nombre_negocio"])}</h1>'
+        f'<p>{h(CFG["ubicacion"])}</p></div>'), unsafe_allow_html=True)
+
+    prods = q("SELECT id, nombre, categoria, precio, stock, imagen FROM productos WHERE visible=1")
+    pmap = {p["id"]: p for p in prods}
+    carro = st.session_state.setdefault("cat_cart", {})
+    carro = {k: v for k, v in carro.items() if k in pmap}
+    st.session_state["cat_cart"] = carro
+
+    # ── Carrito ──
+    n_items = sum(carro.values())
+    with st.expander(f"🛒 Mi pedido ({n_items})", expanded=bool(n_items)):
+        if not carro:
+            st.caption("Aún no has agregado productos. Toca «Agregar» en los que te gusten.")
+        else:
+            total = 0.0
+            lineas = []
+            for pid, cant in carro.items():
+                p = pmap[pid]
+                sub = p["precio"] * cant
+                total += sub
+                lineas.append(f"• {cant} × {p['nombre']} — {money(sub)}")
+                c1, c2, c3, c4 = st.columns([5, 1, 1, 1])
+                c1.markdown(f"**{cant} ×** {h(p['nombre'])}  \n{h(money(sub))}", unsafe_allow_html=True)
+                maxi = max(int(p["stock"]), 0)
+                c2.button("➖", key=f"cm_{pid}", on_click=cat_cambiar, args=(pid, -1, maxi))
+                c3.button("➕", key=f"cp_{pid}", on_click=cat_cambiar, args=(pid, 1, maxi),
+                          disabled=cant >= maxi)
+                c4.button("🗑️", key=f"cx_{pid}", on_click=cat_cambiar, args=(pid, -cant, maxi))
+            st.markdown(f"### Total: {h(money(total))}", unsafe_allow_html=True)
+            nombre = st.text_input("Tu nombre", key="cat_nombre", placeholder="¿A nombre de quién?")
+            nota = st.text_input("Nota (talla, color, entrega…)", key="cat_nota")
+            msg = (f"Hola {CFG['nombre_negocio']} 👋, quiero hacer este pedido:\n" + "\n".join(lineas)
+                   + f"\n\n*Total: {money(total)}*"
+                   + (f"\nMi nombre: {nombre.strip()}" if nombre.strip() else "")
+                   + (f"\nNota: {nota.strip()}" if nota.strip() else ""))
+            if CFG["whatsapp_negocio"]:
+                st.link_button("📲 Enviar pedido por WhatsApp", wa_link(CFG["whatsapp_negocio"], msg),
+                               type="primary")
+                st.caption("Se abrirá WhatsApp con tu pedido listo. Te confirmaremos disponibilidad.")
+            else:
+                st.warning("El negocio aún no configuró su WhatsApp para recibir pedidos.")
+
+    if not prods:
+        st.info("Pronto tendremos productos disponibles. ¡Vuelve a visitarnos!")
+        return
+
+    # ── Búsqueda y orden ──
+    f1, f2 = st.columns([2, 1])
+    buscar = f1.text_input("Buscar", placeholder="🔎 Buscar producto", label_visibility="collapsed")
+    orden = f2.selectbox("Ordenar", ["Alfabéticamente", "Precio: menor a mayor", "Precio: mayor a menor"],
+                         label_visibility="collapsed")
+    lista = [p for p in prods if not buscar or buscar.lower() in p["nombre"].lower()]
+    if orden.startswith("Alfa"):
+        lista.sort(key=lambda p: p["nombre"].lower())
+    else:
+        lista.sort(key=lambda p: p["precio"], reverse=orden.endswith("mayor a menor"))
+    if not lista:
+        st.info("No encontramos productos con ese nombre.")
+        return
+
+    grupos = {}
+    for p in lista:
+        grupos.setdefault(p["categoria"] or "Otros", []).append(p)
+    for cat, items in sorted(grupos.items(), key=lambda kv: (kv[0] == "Otros", kv[0].lower())):
+        st.markdown(f'<div class="cat-sec">{h(cat)}</div>', unsafe_allow_html=True)
+        for i in range(0, len(items), 2):
+            cols = st.columns(2)
+            for col, p in zip(cols, items[i:i + 2]):
+                with col, st.container(border=True):
+                    if p["imagen"]:
+                        st.image(p["imagen"], use_container_width=True)
+                    else:
+                        st.markdown('<div class="noimg">🛍️</div>', unsafe_allow_html=True)
+                    st.markdown(f'<div class="cat-name">{h(p["nombre"])}</div>'
+                                f'<div class="cat-price">{h(money(p["precio"]))}</div>', unsafe_allow_html=True)
+                    if p["stock"] <= 0:
+                        st.markdown('<div class="cat-out">Agotado</div>', unsafe_allow_html=True)
+                    else:
+                        en = carro.get(p["id"], 0)
+                        st.button("➕ Agregar" if not en else f"➕ Agregar otro ({en})",
+                                  key=f"add_{p['id']}", on_click=cat_cambiar,
+                                  args=(p["id"], 1, int(p["stock"])), disabled=en >= p["stock"])
+
+
 # ── Configuración ───────────────────────────────────────────────
 def page_config():
     titulo("Configuración", "Datos del negocio, seguridad y respaldo")
@@ -1389,6 +1552,14 @@ def page_config():
         pais = c2.text_input("Código de país para WhatsApp", CFG["pais_telefono"])
         zona = st.text_input("Zona horaria (IANA)", CFG["zona_horaria"],
                              help="Define cuándo cambia el día y la quincena. Ej: America/Costa_Rica")
+        st.markdown("**Catálogo para clientes**")
+        url_pub = st.text_input("Dirección pública de la app", CFG["url_publica"],
+                                placeholder="https://compulsivas.streamlit.app",
+                                help="La dirección que te da Streamlit al publicar la app. Con ella se arma el enlace del catálogo.")
+        wa_neg = st.text_input("WhatsApp del negocio (recibe los pedidos)", CFG["whatsapp_negocio"],
+                               placeholder="8888-8888")
+        ubic = st.text_input("Ubicación (se muestra en el catálogo)", CFG["ubicacion"],
+                             placeholder="La Rita de Guápiles")
         pin = st.text_input("PIN de acceso (déjalo vacío para no usar PIN)", CFG["pin"], type="password")
         if st.form_submit_button("Guardar configuración", type="primary"):
             try:
@@ -1400,9 +1571,13 @@ def page_config():
                 save_cfg({"nombre_negocio": nombre.strip() or DEFAULTS["nombre_negocio"],
                           "moneda": moneda.strip() or DEFAULTS["moneda"],
                           "pais_telefono": re.sub(r"\D", "", pais) or DEFAULTS["pais_telefono"],
-                          "zona_horaria": zona.strip(), "pin": pin.strip()})
+                          "zona_horaria": zona.strip(), "pin": pin.strip(),
+                          "url_publica": url_pub.strip().rstrip("/"),
+                          "whatsapp_negocio": wa_neg.strip(), "ubicacion": ubic.strip()})
                 flash("Configuración guardada.")
                 st.rerun()
+    st.markdown("##### Enlace del catálogo")
+    bloque_enlace_catalogo("cfg")
     st.markdown("##### Respaldo")
     st.caption("Descarga una copia de toda tu información (clientes, créditos, pedidos, compras, gastos e inventario).")
     with open(DB_PATH, "rb") as f:
@@ -1552,7 +1727,10 @@ def pantalla_acceso():
     st.markdown('<style>section[data-testid="stSidebar"]{display:none}</style>', unsafe_allow_html=True)
     _, centro, _ = st.columns([1, 2, 1])
     with centro:
-        st.markdown(logo_html(dark=True), unsafe_allow_html=True)
+        if logo_uri():
+            st.image(str(LOGO_PATH), use_container_width=True)
+        else:
+            st.markdown(logo_html(dark=True), unsafe_allow_html=True)
         if CFG["pin"]:
             pin = st.text_input("PIN de acceso", type="password")
             if st.button("Entrar", type="primary"):
@@ -1570,6 +1748,8 @@ def pantalla_acceso():
 
 def main():
     st.markdown(CSS, unsafe_allow_html=True)
+    if st.query_params.get("catalogo"):
+        return page_catalogo()
     if "auth" not in st.session_state:
         st.session_state["auth"] = not CFG["pin"]
     if not st.session_state["auth"]:

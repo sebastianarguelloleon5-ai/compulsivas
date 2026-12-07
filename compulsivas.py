@@ -222,10 +222,11 @@ def init_db():
         if "codigo" not in ccols:
             c.execute("ALTER TABLE clientes ADD COLUMN codigo TEXT")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cli_codigo ON clientes(codigo)")
-        usados = {r[0] for r in c.execute("SELECT codigo FROM clientes WHERE codigo IS NOT NULL")}
-        for (cid_,) in c.execute("SELECT id FROM clientes WHERE codigo IS NULL OR codigo=''").fetchall():
+        usados = {r[0] for r in c.execute("SELECT codigo FROM clientes WHERE codigo GLOB 'COMP[0-9][0-9][0-9][0-9]'")}
+        for (cid_,) in c.execute("SELECT id FROM clientes WHERE codigo IS NULL "
+                                 "OR codigo NOT GLOB 'COMP[0-9][0-9][0-9][0-9]'").fetchall():
             while True:
-                nuevo = "".join(secrets.choice(ALFA_CODIGO) for _ in range(6))
+                nuevo = "COMP" + "".join(secrets.choice("0123456789") for _ in range(4))
                 if nuevo not in usados:
                     break
             usados.add(nuevo)
@@ -560,7 +561,7 @@ def font(size, bold=False):
         return ImageFont.load_default()
 
 
-def dibujar_lema(d, W, y, color=(194, 24, 91), oro=(212, 162, 76)):
+def dibujar_lema(d, W, y, color=(234, 74, 154), oro=(212, 162, 76)):
     """Frase de la marca centrada: corazón dorado y el lema en cursiva."""
     d.line((120, y, W / 2 - 30, y), fill=oro, width=2)
     d.line((W / 2 + 30, y, W - 120, y), fill=oro, width=2)
@@ -569,7 +570,7 @@ def dibujar_lema(d, W, y, color=(194, 24, 91), oro=(212, 162, 76)):
 
 
 def dibujar_encabezado(img, d, W, DY, subtitulo, numero):
-    MAGENTA, ORO, CLARO = (194, 24, 91), (232, 194, 122), (253, 231, 241)
+    MAGENTA, ORO, CLARO = (234, 74, 154), (232, 194, 122), (253, 231, 241)
     d.rounded_rectangle((30, 30, W - 30, 240 + DY), radius=28, fill=MAGENTA)
     d.rectangle((30, 140, W - 30, 240 + DY), fill=MAGENTA)
     d.line((210, 232 + DY, W - 210, 232 + DY), fill=ORO, width=4)
@@ -596,7 +597,7 @@ def datos_recibo(pid):
 def comprobante_png(p):
     W, H, PAD = 800, 1310, 60
     DY = 110  # desplazamiento por el logo del encabezado
-    MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
+    MAGENTA, VERDE, ROJO = (234, 74, 154), (22, 163, 74), (220, 38, 38)
     OSCURO, GRIS, CLARO = (59, 29, 36), (107, 114, 128), (253, 231, 241)
     ORO = (232, 194, 122)
 
@@ -736,7 +737,7 @@ def comprobante_pedido_png(pid):
     filas_base = 3 + (1 if ped["cliente"] else 0)
     H = (290 + DY) + 66 * filas_base + 56 + 62 * len(items) + 126 \
         + (110 if ped["forma_pago"] == "Crédito" else 0) + 230
-    MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
+    MAGENTA, VERDE, ROJO = (234, 74, 154), (22, 163, 74), (220, 38, 38)
     OSCURO, GRIS, CLARO, ORO = (59, 29, 36), (107, 114, 128), (253, 231, 241), (232, 194, 122)
     img = Image.new("RGB", (W, H), (251, 226, 239))
     d = ImageDraw.Draw(img)
@@ -818,7 +819,7 @@ def estado_cuenta_png(cid):
              "ORDER BY fecha DESC, id DESC LIMIT 6", (cid,))
     W, PAD, DY = 800, 60, 110
     H = (290 + DY) + 66 * 3 + 150 + 60 + 58 * max(len(movs), 1) + 230
-    MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
+    MAGENTA, VERDE, ROJO = (234, 74, 154), (22, 163, 74), (220, 38, 38)
     OSCURO, GRIS, CLARO = (59, 29, 36), (107, 114, 128), (253, 231, 241)
     img = Image.new("RGB", (W, H), (251, 226, 239))
     d = ImageDraw.Draw(img)
@@ -871,7 +872,7 @@ def boton_enviar_imagen(png, nombre_archivo, texto, telefono, etiqueta="📲 Env
     cuerpo = json.dumps(datos).replace("</", "<\\/")
     components.html(f"""
     <button id="b" style="width:100%;height:52px;border:0;border-radius:12px;font:600 16px Poppins,Arial,sans-serif;
-      color:#fff;background:linear-gradient(135deg,#d81b78,#a80f58);cursor:pointer"></button>
+      color:#fff;background:linear-gradient(135deg,#f0529f,#e0368f);cursor:pointer"></button>
     <script>
     const D = {cuerpo};
     const b = document.getElementById('b'); b.textContent = D.label;
@@ -1024,7 +1025,7 @@ def page_inicio():
         <div class="panel">Panel de Administración</div>{swoosh("gh", 270)}</div>
       <div class="topicons">
         <div class="circ" style="color:#3b1d24">{svg("bell", 26)}{punto}</div>
-        <div class="circ pink"><svg viewBox="0 0 24 24" width="28" height="28" fill="#b0105a">
+        <div class="circ pink"><svg viewBox="0 0 24 24" width="28" height="28" fill="#e0368f">
           <circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg></div>
       </div></div>
     <div class="kgrid">
@@ -1051,7 +1052,7 @@ def page_inicio():
                  on_click=go, args=("Reportes",))
 
     st.markdown(flat(f'''
-    <div class="sec"><svg viewBox="0 0 24 24" width="30" height="30" fill="#c2185b">
+    <div class="sec"><svg viewBox="0 0 24 24" width="30" height="30" fill="#ea4a9a">
       <rect x="3" y="12" width="5" height="9" rx="1"/><rect x="10" y="4" width="5" height="17" rx="1"/>
       <rect x="17" y="9" width="4" height="12" rx="1"/></svg><span>Resumen del mes</span></div>
     <div class="rcard">
@@ -1617,7 +1618,7 @@ def page_gastos():
     por_cat = {}
     for f in filas:
         por_cat[f["categoria"]] = por_cat.get(f["categoria"], 0) + f["monto"]
-    st.bar_chart(pd.Series(por_cat, name="Gasto"), color="#d81b78")
+    st.bar_chart(pd.Series(por_cat, name="Gasto"), color="#f0529f")
     st.dataframe(pd.DataFrame([{
         "Fecha": fecha_corta(f["fecha"]), "Categoría": f["categoria"], "Descripción": f["descripcion"],
         "Método": f["metodo"], "Monto": money(f["monto"])} for f in filas]), hide_index=True)
@@ -1740,7 +1741,7 @@ def page_reportes():
         a, b = mes_rango(d)
         serie.append({"Mes": f"{d.year}-{d.month:02d}", "Ventas": ventas_rango(a, b),
                       "Compras": compras_rango(a, b), "Gastos": gastos_rango(a, b)})
-    st.bar_chart(pd.DataFrame(serie).set_index("Mes"), color=["#d81b78", "#d4a24c", "#6b7280"])
+    st.bar_chart(pd.DataFrame(serie).set_index("Mes"), color=["#f0529f", "#d4a24c", "#6b7280"])
 
     c1, c2 = st.columns(2)
     with c1:
@@ -1834,19 +1835,19 @@ CSS_PUBLICO = """<style>
     [data-testid="stHeader"],footer{display:none!important}
     .block-container{max-width:760px;padding-top:.6rem}
     .cat-head{text-align:center}
-    .cat-head img{width:100%;max-width:360px;border-radius:26px;box-shadow:0 8px 24px rgba(216,27,120,.18)}
-    .cat-head h1{font-family:'Playfair Display',serif;color:#a80f58;margin:.5rem 0 0;font-size:1.9rem}
+    .cat-head img{width:100%;max-width:360px;border-radius:26px;box-shadow:0 8px 24px rgba(240,82,159,.18)}
+    .cat-head h1{font-family:'Playfair Display',serif;color:#e0368f;margin:.5rem 0 0;font-size:1.9rem}
     .cat-head p{opacity:.75;margin:0 0 .8rem}
-    .cat-sec{font-family:'Playfair Display',serif;font-weight:700;font-size:1.35rem;color:#a80f58;
+    .cat-sec{font-family:'Playfair Display',serif;font-weight:700;font-size:1.35rem;color:#e0368f;
       margin:1.2rem 0 .4rem;border-bottom:1.5px solid #f6bfdc;padding-bottom:.2rem}
-    .cat-lema{text-align:center;font-family:'Great Vibes',cursive;font-size:2rem;color:#b0105a;margin:2rem 0 1rem}
+    .cat-lema{text-align:center;font-family:'Great Vibes',cursive;font-size:2rem;color:#e0368f;margin:2rem 0 1rem}
     .cat-name{font-weight:600;line-height:1.25;min-height:2.5em}
-    .cat-price{font-weight:700;color:#c2185b;font-size:1.1rem}
+    .cat-price{font-weight:700;color:#ea4a9a;font-size:1.1rem}
     .cat-out{color:#dc2626;font-weight:600}
     .st-key-catgrid [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;gap:.6rem}
     .st-key-catgrid [data-testid="stColumn"],.st-key-catgrid [data-testid="column"]{min-width:0!important;
       flex:1 1 0!important;width:auto!important}
-    .pt-hello{font-family:'Playfair Display',serif;font-weight:700;font-size:1.7rem;color:#a80f58;margin:.2rem 0 .4rem}
+    .pt-hello{font-family:'Playfair Display',serif;font-weight:700;font-size:1.7rem;color:#e0368f;margin:.2rem 0 .4rem}
     </style>"""
 
 
@@ -1977,7 +1978,7 @@ def page_catalogo():
 # ── Código del cliente y pantalla de entrada ────────────────────
 def _codigo_nuevo():
     while True:
-        c = "".join(secrets.choice(ALFA_CODIGO) for _ in range(6))
+        c = "COMP" + "".join(secrets.choice("0123456789") for _ in range(4))
         if not q1("SELECT 1 FROM clientes WHERE codigo=?", (c,)):
             return c
 
@@ -1997,7 +1998,7 @@ def regenerar_codigo(cid):
 
 
 def fmt_codigo(c):
-    return f"{c[:3]}-{c[3:]}" if len(c) == 6 else c
+    return f"{c[:4]}-{c[4:]}" if len(c) == 8 else c
 
 
 MAX_FALLOS, VENTANA_FALLOS = 8, 15 * 60  # 8 intentos fallidos cada 15 min (para todos)
@@ -2018,7 +2019,7 @@ def registrar_fallo():
 def validar_codigo(texto):
     """Devuelve el id del cliente o None."""
     limpio = re.sub(r"[^A-Za-z0-9]", "", texto or "").upper()
-    if len(limpio) != 6:
+    if not re.fullmatch(r"COMP\d{4}", limpio):
         return None
     r = q1("SELECT id FROM clientes WHERE codigo=?", (limpio,))
     return r["id"] if r else None
@@ -2042,7 +2043,7 @@ def pantalla_entrada():
     if st.session_state.get("modo_entrada") == "credito":
         with st.form("form_codigo"):
             st.markdown("**💳 Cliente de crédito**")
-            cod = st.text_input("Escribe tu código de cliente", max_chars=10, placeholder="Ej: K7M-4PX")
+            cod = st.text_input("Escribe tu código de cliente", max_chars=12, placeholder="Ej: COMP-0000")
             ok = st.form_submit_button("Entrar a mi cuenta", type="primary")
         if ok:
             if intentos_bloqueado():
@@ -2314,7 +2315,7 @@ def page_config():
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Poppins:wght@400;500;600;700&display=swap');
-:root{--m1:#d81b78;--m2:#a80f58;--ink:#3b1d24;--line:#f6bfdc;--gold:#d4a24c}
+:root{--m1:#f0529f;--m2:#e0368f;--ink:#3b1d24;--line:#f6bfdc;--gold:#d4a24c}
 .stApp{background:linear-gradient(180deg,#fff8fb 0%,#fdeef5 100%);color:var(--ink)}
 .stApp,.stApp p,.stApp label,.stApp input,.stApp textarea,.stApp button,.stApp li,.stApp small,
 .stApp [data-baseweb="select"] *{font-family:'Poppins',sans-serif}
@@ -2325,7 +2326,7 @@ header[data-testid="stHeader"]{background:transparent}
 section[data-testid="stSidebar"]>div:first-child{
   background:
    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 295 300'><path d='M0 300V215C80 205 205 150 295 50V300Z' fill='%23ffffff' fill-opacity='.10'/><path d='M0 215C80 205 205 150 295 50' stroke='%23e8c27a' stroke-width='3' fill='none'/></svg>") bottom/100% auto no-repeat,
-   linear-gradient(180deg,#c2185b 0%,#d81b78 55%,#e63c93 100%);
+   linear-gradient(180deg,#ea4a9a 0%,#f0529f 55%,#f78cc2 100%);
 }
 @media (min-width:992px){section[data-testid="stSidebar"]{width:295px!important;min-width:295px!important}}
 section[data-testid="stSidebar"] *{color:#fff}
@@ -2341,48 +2342,48 @@ section[data-testid="stSidebar"] .stButton{margin-bottom:-.35rem}
 .side-logo{text-align:center;padding:.4rem 0 1rem}
 .side-logo img{width:200px;max-width:80%;border-radius:50%;box-shadow:0 6px 20px rgba(0,0,0,.28)}
 .login-logo{text-align:center;padding:1rem 0}
-.login-logo img{width:260px;max-width:80%;border-radius:50%;box-shadow:0 8px 24px rgba(216,27,120,.25)}
+.login-logo img{width:260px;max-width:80%;border-radius:50%;box-shadow:0 8px 24px rgba(240,82,159,.25)}
 .bnr-logo{flex:0 0 36%;max-width:36%;height:auto;border-radius:50%;margin:10px 0 10px 14px;
-  box-shadow:0 6px 18px rgba(216,27,120,.25)}
+  box-shadow:0 6px 18px rgba(240,82,159,.25)}
 .logo{text-align:center;padding:.3rem 0 1rem}
 .logo .logo-bag{display:block;margin:0 auto -4px}
 .logo .script{font-family:'Great Vibes',cursive;font-size:2.9rem;line-height:1;color:#fff}
 .logo .sub{letter-spacing:.38em;color:#f5d9a8;font-size:.95rem;margin-top:2px;padding-left:.38em}
 .logo .swoosh{display:block;margin:2px auto 0}
-.logo.dark .script{color:#b0105a}.logo.dark .sub{color:#7a6a60}
+.logo.dark .script{color:#e0368f}.logo.dark .sub{color:#7a6a60}
 hr.sep{border:0;border-top:1.5px solid rgba(255,255,255,.55);margin:.9rem .4rem .5rem}
 
 /* ── Encabezado y tarjetas del inicio ──────────── */
 .topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
 .hello{font-family:'Playfair Display',serif;font-style:italic;font-weight:700;font-size:3.1rem;
-  line-height:1.05;color:#a80f58}
+  line-height:1.05;color:#e0368f}
 .panel{font-family:'Playfair Display',serif;font-weight:600;font-size:1.55rem;color:var(--ink)}
 .swoosh{max-width:100%;height:auto}
 .topicons{display:flex;gap:14px;padding-top:.4rem}
 .circ{position:relative;width:56px;height:56px;border-radius:50%;background:#fff;display:flex;
-  align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(216,27,120,.18)}
+  align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(240,82,159,.18)}
 .circ.pink{background:#f9c6df}
 .dot{position:absolute;top:5px;right:6px;width:13px;height:13px;border-radius:50%;background:#ef4444;
   border:2px solid #fff}
 .kgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:1.3rem 0 .4rem}
-.kcard,.rcard{border:1.5px solid var(--line);box-shadow:0 6px 18px rgba(216,27,120,.12);
+.kcard,.rcard{border:1.5px solid var(--line);box-shadow:0 6px 18px rgba(240,82,159,.12);
   background:linear-gradient(180deg,#fff,#fff0f7)}
 .kcard{border-radius:22px;padding:14px 6px;text-align:center}
-.kcard svg,.rcard svg{color:#c2185b}
+.kcard svg,.rcard svg{color:#ea4a9a}
 .kl{font-size:.95rem}
 .kv{font-weight:700;font-size:1.5rem;line-height:1.3}
-.sec{display:flex;align-items:center;gap:10px;margin:1.4rem 0 .8rem;color:#c2185b;
+.sec{display:flex;align-items:center;gap:10px;margin:1.4rem 0 .8rem;color:#ea4a9a;
   border-top:1.5px solid rgba(246,191,220,.6);padding-top:1.1rem}
 .sec span{font-family:'Playfair Display',serif;font-weight:700;font-size:1.55rem;color:var(--ink)}
 .rcard{display:grid;grid-template-columns:repeat(3,1fr);border-radius:22px;padding:18px 4px;text-align:center}
 .rcard>div+div{border-left:1.5px solid #f3a8cd}
 .banner{display:flex;align-items:center;gap:6px;margin-top:1.2rem;border-radius:26px;overflow:hidden;
   border:1.5px solid var(--line);background:linear-gradient(120deg,#fde3ef,#fff4f9 60%,#fbd0e4);
-  box-shadow:0 6px 18px rgba(216,27,120,.12)}
+  box-shadow:0 6px 18px rgba(240,82,159,.12)}
 .bnr-svg{flex:0 0 42%;max-width:42%;height:auto}
 .bnr-text{flex:1;text-align:center;padding:10px 14px 10px 0}
-.bnr-text .script{font-family:'Great Vibes',cursive;font-size:3.1rem;color:#b0105a;line-height:1.05}
-.bnr-lema{font-family:'Great Vibes',cursive;font-size:1.6rem;color:#b0105a;margin-top:2px}
+.bnr-text .script{font-family:'Great Vibes',cursive;font-size:3.1rem;color:#e0368f;line-height:1.05}
+.bnr-lema{font-family:'Great Vibes',cursive;font-size:1.6rem;color:#e0368f;margin-top:2px}
 .bnr-text .sub{letter-spacing:.35em;color:#555;font-size:1.05rem;padding-left:.35em}
 
 /* ── Accesos rápidos (botones como tarjetas) ───── */
@@ -2391,30 +2392,30 @@ hr.sep{border:0;border-top:1.5px solid rgba(255,255,255,.55);margin:.9rem .4rem 
   flex:1 1 0!important;width:auto!important}
 .st-key-qa .stButton>button{height:150px;flex-direction:column;gap:.35rem;border-radius:22px;
   border:1.5px solid var(--line);background:linear-gradient(180deg,#fff2f8,#fbd9ea);color:#7a1043;
-  box-shadow:0 6px 16px rgba(216,27,120,.14);padding:.5rem}
+  box-shadow:0 6px 16px rgba(240,82,159,.14);padding:.5rem}
 .st-key-qa .stButton>button>div{flex-direction:column;gap:.35rem}
 .st-key-qa .stButton>button[data-testid="stBaseButton-primary"],
-.st-key-qa .stButton>button[kind="primary"]{background:linear-gradient(180deg,#d81b78,#a80f58);color:#fff;border:0}
+.st-key-qa .stButton>button[kind="primary"]{background:linear-gradient(180deg,#f0529f,#e0368f);color:#fff;border:0}
 .st-key-qa button [data-testid="stIconMaterial"]{font-size:2.7rem!important}
 .st-key-qa button p{font-size:1rem;font-weight:500;line-height:1.2;text-align:center}
 
 /* ── Páginas internas ──────────────────────────── */
-.ptitle{font-family:'Playfair Display',serif;font-weight:700;font-size:2rem;color:#a80f58;line-height:1.15}
+.ptitle{font-family:'Playfair Display',serif;font-weight:700;font-size:2rem;color:#e0368f;line-height:1.15}
 .psub{opacity:.7;margin:.1rem 0 1rem}
 .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:.4rem 0 1rem}
 .kpi{border-radius:16px;padding:12px 16px;background:#fff;border:1.5px solid var(--line);
-  border-left:6px solid #94a3b8;box-shadow:0 4px 12px rgba(216,27,120,.08)}
+  border-left:6px solid #94a3b8;box-shadow:0 4px 12px rgba(240,82,159,.08)}
 .kpi .l{font-size:.78rem;opacity:.72}
 .kpi .v{font-size:1.45rem;font-weight:700;line-height:1.25}
 .kpi.green{border-left-color:#16a34a}.kpi.green .v{color:#16a34a}
 .kpi.red{border-left-color:#dc2626}.kpi.red .v{color:#dc2626}
 .kpi.amber{border-left-color:#f59e0b}.kpi.amber .v{color:#d97706}
-.kpi.blue{border-left-color:#c2185b}.kpi.blue .v{color:#c2185b}
+.kpi.blue{border-left-color:#ea4a9a}.kpi.blue .v{color:#ea4a9a}
 .badge{display:inline-block;padding:3px 11px;border-radius:999px;font-size:.78rem;font-weight:700;white-space:nowrap}
 .badge.green{background:rgba(22,163,74,.16);color:#16a34a}
 .badge.red{background:rgba(220,38,38,.16);color:#dc2626}
 .badge.amber{background:rgba(245,158,11,.2);color:#d97706}
-.badge.blue{background:rgba(216,27,120,.14);color:#b0105a}
+.badge.blue{background:rgba(240,82,159,.14);color:#e0368f}
 .chead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
 .cname{font-size:1.1rem;font-weight:600}
 .cgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
@@ -2428,7 +2429,7 @@ hr.sep{border:0;border-top:1.5px solid rgba(255,255,255,.55);margin:.9rem .4rem 
   width:100%;border-radius:12px;font-weight:600}
 .stButton>button[data-testid="stBaseButton-primary"],.stButton>button[kind="primary"],
 [data-testid="stFormSubmitButton"]>button[kind="primary"]{
-  background:linear-gradient(135deg,#d81b78,#a80f58);border:0;color:#fff}
+  background:linear-gradient(135deg,#f0529f,#e0368f);border:0;color:#fff}
 @media (max-width:640px){
   .block-container{padding-left:.8rem;padding-right:.8rem}
   .hello{font-size:2.2rem}.panel{font-size:1.15rem}

@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS movimientos_credito (
     descripcion TEXT DEFAULT '',
     producto_id INTEGER REFERENCES productos(id) ON DELETE SET NULL,
     cantidad INTEGER,
-    pago_id INTEGER REFERENCES pagos(id)
+    pago_id INTEGER REFERENCES pagos(id),
+    pedido_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS ventas_contado (
@@ -130,7 +131,8 @@ CREATE TABLE IF NOT EXISTS pedidos (
     metodo TEXT DEFAULT 'Efectivo',
     total REAL NOT NULL DEFAULT 0,
     nota TEXT DEFAULT '',
-    fecha_entrega TEXT
+    fecha_entrega TEXT,
+    cargado INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS pedido_items (
@@ -199,6 +201,12 @@ def init_db():
         for col in ("cliente_id", "pedido_id"):
             if col not in cols:
                 c.execute(f"ALTER TABLE ventas_contado ADD COLUMN {col} INTEGER")
+        if "pedido_id" not in {r[1] for r in c.execute("PRAGMA table_info(movimientos_credito)")}:
+            c.execute("ALTER TABLE movimientos_credito ADD COLUMN pedido_id INTEGER")
+        if "cargado" not in {r[1] for r in c.execute("PRAGMA table_info(pedidos)")}:
+            c.execute("ALTER TABLE pedidos ADD COLUMN cargado INTEGER NOT NULL DEFAULT 0")
+            # los pedidos a crédito ya entregados antes de este cambio ya estaban cargados a la cuenta
+            c.execute("UPDATE pedidos SET cargado=1 WHERE forma_pago='Crédito' AND estado='Entregado'")
         ccols = {r[1] for r in c.execute("PRAGMA table_info(clientes)")}
         if "token" not in ccols:
             c.execute("ALTER TABLE clientes ADD COLUMN token TEXT")
@@ -381,8 +389,31 @@ def registrar_pago(cid, monto, metodo, nota=""):
     return pid
 
 
+def cargar_credito(c, pid):
+    """Suma el pedido a la cuenta única del cliente (una sola vez) y descuenta el stock."""
+    p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
+    if p is None or p["forma_pago"] != "Crédito" or p["cargado"]:
+        return
+    if not p["cliente_id"]:
+        raise ValueError("Un pedido a crédito necesita un cliente.")
+    f = ahora().strftime(FMT)
+    for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall():
+        if it["producto_id"]:
+            c.execute("UPDATE productos SET stock = MAX(stock - ?, 0) WHERE id=?",
+                      (it["cantidad"], it["producto_id"]))
+        c.execute(
+            "INSERT INTO movimientos_credito(cliente_id, fecha, tipo, monto, descripcion, producto_id, cantidad, pedido_id) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (p["cliente_id"], f, "CARGO", round(it["precio"] * it["cantidad"], 2),
+             f"Pedido #{pid} · {it['cantidad']} × {it['nombre']}", it["producto_id"], it["cantidad"], pid))
+    c.execute("UPDATE pedidos SET cargado=1 WHERE id=?", (pid,))
+
+
 def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
+    """Un pedido a crédito suma al saldo del cliente apenas se registra."""
     total = round(sum(i["precio"] * i["cant"] for i in items), 2)
+    if forma_pago == "Crédito" and not cliente_id:
+        raise ValueError("Un pedido a crédito necesita un cliente.")
     with closing(conn()) as c, c:
         pid = c.execute(
             "INSERT INTO pedidos(cliente_id, fecha, estado, forma_pago, metodo, total, nota) "
@@ -391,13 +422,21 @@ def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
         c.executemany(
             "INSERT INTO pedido_items(pedido_id, producto_id, nombre, precio, cantidad) VALUES (?,?,?,?,?)",
             [(pid, i["pid"], i["nombre"], i["precio"], i["cant"]) for i in items])
+        cargar_credito(c, pid)
     if entregar_ya:
         entregar_pedido(pid)
     return pid
 
 
+def definir_forma_pago(pid, forma, metodo):
+    with closing(conn()) as c, c:
+        c.execute("UPDATE pedidos SET forma_pago=?, metodo=? WHERE id=?",
+                  (forma, metodo if forma == "Contado" else None, pid))
+        cargar_credito(c, pid)
+
+
 def entregar_pedido(pid):
-    """Entrega: descuenta stock y registra la venta (contado) o el cargo en la cuenta única."""
+    """Entrega: el pedido a crédito ya está en la cuenta; el de contado descuenta stock y registra la venta."""
     with closing(conn()) as c, c:
         p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
         if p is None or p["estado"] in ("Entregado", "Cancelado"):
@@ -407,25 +446,35 @@ def entregar_pedido(pid):
             raise ValueError("El pedido no tiene artículos.")
         if p["forma_pago"] == "Por definir":
             raise ValueError("Primero elige la forma de pago del pedido (Contado o Crédito).")
-        if p["forma_pago"] == "Crédito" and not p["cliente_id"]:
-            raise ValueError("Un pedido a crédito necesita un cliente.")
         f = ahora().strftime(FMT)
-        for it in items:
-            if it["producto_id"]:
-                c.execute("UPDATE productos SET stock = MAX(stock - ?, 0) WHERE id=?",
-                          (it["cantidad"], it["producto_id"]))
-            if p["forma_pago"] == "Crédito":
-                c.execute(
-                    "INSERT INTO movimientos_credito(cliente_id, fecha, tipo, monto, descripcion, producto_id, cantidad) "
-                    "VALUES (?,?,?,?,?,?,?)",
-                    (p["cliente_id"], f, "CARGO", round(it["precio"] * it["cantidad"], 2),
-                     f"Pedido #{pid} · {it['cantidad']} × {it['nombre']}", it["producto_id"], it["cantidad"]))
-        if p["forma_pago"] != "Crédito":
+        if p["forma_pago"] == "Crédito":
+            cargar_credito(c, pid)  # por si es un pedido antiguo que aún no estaba en la cuenta
+        else:
+            for it in items:
+                if it["producto_id"]:
+                    c.execute("UPDATE productos SET stock = MAX(stock - ?, 0) WHERE id=?",
+                              (it["cantidad"], it["producto_id"]))
             detalle = ", ".join(f"{i['cantidad']} × {i['nombre']}" for i in items)
             c.execute("INSERT INTO ventas_contado(fecha, total, metodo, detalle, cliente_id, pedido_id) "
                       "VALUES (?,?,?,?,?,?)", (f, p["total"], p["metodo"] or "Efectivo", detalle,
                                                p["cliente_id"], pid))
         c.execute("UPDATE pedidos SET estado='Entregado', fecha_entrega=? WHERE id=?", (f, pid))
+
+
+def cancelar_pedido(pid):
+    """Cancela; si ya estaba en la cuenta del cliente, lo quita y devuelve el stock."""
+    with closing(conn()) as c, c:
+        p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
+        if p is None or p["estado"] in ("Entregado", "Cancelado"):
+            raise ValueError("Este pedido ya está cerrado.")
+        if p["cargado"]:
+            c.execute("DELETE FROM movimientos_credito WHERE pedido_id=? AND tipo='CARGO'", (pid,))
+            for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall():
+                if it["producto_id"]:
+                    c.execute("UPDATE productos SET stock = stock + ? WHERE id=?",
+                              (it["cantidad"], it["producto_id"]))
+            c.execute("UPDATE pedidos SET cargado=0 WHERE id=?", (pid,))
+        c.execute("UPDATE pedidos SET estado='Cancelado' WHERE id=?", (pid,))
 
 
 def procesar_imagen(archivo):
@@ -631,9 +680,9 @@ def texto_pedido(pid):
     ped, items, saldo = datos_pedido(pid)
     lineas = "\n".join(f"• {i['cantidad']} × {i['nombre']} — {money(i['precio'] * i['cantidad'])}" for i in items)
     if ped["forma_pago"] == "Crédito":
-        pago = ("Pago: a crédito (ya sumado a tu cuenta)" if ped["estado"] == "Entregado"
+        pago = ("Pago: a crédito (ya sumado a tu cuenta)" if ped["cargado"]
                 else "Pago: a crédito (se suma a tu cuenta al entregar)")
-        extra = f"\nSaldo actual de tu cuenta: {money(saldo)}" if ped["estado"] == "Entregado" and saldo is not None else ""
+        extra = f"\nSaldo actual de tu cuenta: {money(saldo)}" if ped["cargado"] and saldo is not None else ""
     elif ped["forma_pago"] == "Por definir":
         pago, extra = "Pago: lo confirmamos contigo", ""
     else:
@@ -714,9 +763,9 @@ def comprobante_pedido_png(pid):
     d.text((W / 2, y + 71), money(ped["total"]), font=font(44, True), fill=VERDE, anchor="mm")
     y += 120
     if ped["forma_pago"] == "Crédito":
-        d.text((W / 2, y + 12), "SALDO ACTUAL DE TU CUENTA" if ped["estado"] == "Entregado"
+        d.text((W / 2, y + 12), "SALDO ACTUAL DE TU CUENTA" if ped["cargado"]
                else "SE SUMA A TU CUENTA AL ENTREGAR", font=font(22), fill=GRIS, anchor="mm")
-        if ped["estado"] == "Entregado" and saldo is not None:
+        if ped["cargado"] and saldo is not None:
             d.text((W / 2, y + 62), money(saldo), font=font(40, True), fill=ROJO if saldo > 0.005 else VERDE, anchor="mm")
         y += 110
     d.text((W / 2, H - 185), "¡Gracias por tu compra!", font=font(24), fill=GRIS, anchor="mm")
@@ -1269,7 +1318,8 @@ def form_nuevo_pedido():
                         st.session_state["ped_open"] = False
                         for k in ("ped_nota", "ped_libre_n"):
                             st.session_state.pop(k, None)
-                        flash(f"Pedido #{pid} guardado" + (" y entregado." if ya else "."))
+                        flash(f"Pedido #{pid} guardado" + (" y entregado." if ya else ".")
+                              + (" El monto ya se sumó al saldo del cliente." if forma == "Crédito" else ""))
                         st.rerun()
 
 
@@ -1323,10 +1373,14 @@ def page_pedidos():
                 forma_n = f1.selectbox("Forma de pago", ["Contado", "Crédito"], key=f"fp_{p['id']}")
                 met_n = f2.selectbox("Método (contado)", METODOS, key=f"fm_{p['id']}")
                 if f3.button("Guardar forma", key=f"fg_{p['id']}", type="primary"):
-                    ex("UPDATE pedidos SET forma_pago=?, metodo=? WHERE id=?",
-                       (forma_n, met_n if forma_n == "Contado" else None, p["id"]))
-                    flash(f"Pedido #{p['id']}: {forma_n}.")
-                    st.rerun()
+                    try:
+                        definir_forma_pago(p["id"], forma_n, met_n)
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        flash(f"Pedido #{p['id']}: {forma_n}." + (
+                            " El monto ya se sumó a la cuenta del cliente." if forma_n == "Crédito" else ""))
+                        st.rerun()
             if p["estado"] in ACTIVOS:
                 c1, c2 = st.columns([2, 1])
                 nuevo = c1.selectbox("Estado", ACTIVOS, index=ACTIVOS.index(p["estado"]),
@@ -1344,13 +1398,18 @@ def page_pedidos():
                     else:
                         st.session_state["ultimo_pedido"] = p["id"]
                         flash(f"Pedido #{p['id']} entregado. " + (
-                            "El monto se sumó a la cuenta del cliente." if p["forma_pago"] == "Crédito"
+                            "El monto ya estaba en la cuenta del cliente." if p["forma_pago"] == "Crédito"
                             else "Venta de contado registrada."))
                         st.rerun()
                 if c4.button("Cancelar pedido", key=f"can_{p['id']}"):
-                    ex("UPDATE pedidos SET estado='Cancelado' WHERE id=?", (p["id"],))
-                    flash(f"Pedido #{p['id']} cancelado.")
-                    st.rerun()
+                    try:
+                        cancelar_pedido(p["id"])
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        flash(f"Pedido #{p['id']} cancelado." + (
+                            " Se quitó de la cuenta del cliente y se devolvió el stock." if p["cargado"] else ""))
+                        st.rerun()
 
 
 # ── Compras (a proveedores) ─────────────────────────────────────

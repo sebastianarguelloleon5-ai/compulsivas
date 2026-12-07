@@ -1,6 +1,7 @@
 """
-Cuentas y Cobros — gestión comercial y créditos (estilo Treinta)
-Streamlit + SQLite.   Ejecutar:  streamlit run app.py
+Compulsivas Showroom — Panel de Administración
+Clientes · Pedidos · Compras · Abonos · Cobros · Gastos · Inventario · Reportes
+Streamlit + SQLite.   Ejecutar:  streamlit run compulsivas.py
 """
 import calendar
 import html
@@ -8,7 +9,7 @@ import io
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime
 from functools import lru_cache
 from urllib.parse import quote
 
@@ -16,21 +17,38 @@ import pandas as pd
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
-st.set_page_config(page_title="Cuentas y Cobros", page_icon="🧾", layout="wide")
+st.set_page_config(page_title="Compulsivas Showroom", page_icon="🛍️", layout="wide",
+                   initial_sidebar_state="expanded")
 
 DB_PATH = "negocio.db"
 FMT = "%Y-%m-%d %H:%M:%S"
 METODOS = ["Efectivo", "SINPE Móvil", "Transferencia", "Tarjeta", "Otro"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+CATEGORIAS_GASTO = ["Alquiler", "Servicios", "Envíos y transporte", "Publicidad",
+                    "Empaques", "Salarios", "Otros"]
+ESTADOS = ["Pendiente", "Pedido a proveedor", "Recibido", "Entregado", "Cancelado"]
+ACTIVOS = ESTADOS[:3]
+TONO_ESTADO = {"Pendiente": "amber", "Pedido a proveedor": "blue", "Recibido": "blue",
+               "Entregado": "green", "Cancelado": "red"}
 DEFAULTS = {
-    "nombre_negocio": "Mi Negocio",
+    "nombre_negocio": "Compulsivas Showroom",
     "moneda": "₡",
     "zona_horaria": "America/Costa_Rica",
     "pais_telefono": "506",
+    "pin": "",
 }
-PAGES = ["🏠 Cobros", "👥 Clientes", "📦 Productos", "🛒 Vender", "💵 Pagos", "⚙️ Ajustes"]
-esc = html.escape
+# (nombre, icono material) — mismo orden que el menú de la imagen
+PAGES = [("Inicio", "home"), ("Clientes", "group"), ("Pedidos", "assignment"),
+         ("Compras", "toll"), ("Abonos", "attach_money"), ("Cobros", "sell"),
+         ("Gastos", "fact_check"), ("Inventario", "inventory_2"),
+         ("Reportes", "bar_chart"), ("Configuración", "settings")]
+
+
+def h(s):
+    """Escapa texto para HTML (y el $ para que no se interprete como fórmula)."""
+    return html.escape(str(s)).replace("$", "&#36;")
+
 
 # ═══════════════════════════════════════════════════════════════
 # Base de datos
@@ -84,11 +102,55 @@ CREATE TABLE IF NOT EXISTS ventas_contado (
     fecha TEXT NOT NULL,
     total REAL NOT NULL,
     metodo TEXT NOT NULL,
-    detalle TEXT DEFAULT ''
+    detalle TEXT DEFAULT '',
+    cliente_id INTEGER,
+    pedido_id INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS pedidos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cliente_id INTEGER REFERENCES clientes(id),
+    fecha TEXT NOT NULL,
+    estado TEXT NOT NULL DEFAULT 'Pendiente',
+    forma_pago TEXT NOT NULL DEFAULT 'Contado',
+    metodo TEXT DEFAULT 'Efectivo',
+    total REAL NOT NULL DEFAULT 0,
+    nota TEXT DEFAULT '',
+    fecha_entrega TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pedido_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pedido_id INTEGER NOT NULL REFERENCES pedidos(id) ON DELETE CASCADE,
+    producto_id INTEGER REFERENCES productos(id) ON DELETE SET NULL,
+    nombre TEXT NOT NULL,
+    precio REAL NOT NULL,
+    cantidad INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS compras (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha TEXT NOT NULL,
+    proveedor TEXT DEFAULT '',
+    descripcion TEXT DEFAULT '',
+    monto REAL NOT NULL,
+    metodo TEXT DEFAULT '',
+    producto_id INTEGER REFERENCES productos(id) ON DELETE SET NULL,
+    cantidad INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS gastos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha TEXT NOT NULL,
+    categoria TEXT DEFAULT '',
+    descripcion TEXT DEFAULT '',
+    monto REAL NOT NULL,
+    metodo TEXT DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_mov_cliente ON movimientos_credito(cliente_id, fecha);
 CREATE INDEX IF NOT EXISTS idx_pagos_cliente ON pagos(cliente_id, fecha);
+CREATE INDEX IF NOT EXISTS idx_pedidos_estado ON pedidos(estado);
 """
 
 
@@ -118,6 +180,11 @@ def ex(sql, params=()):
 def init_db():
     with closing(conn()) as c, c:
         c.executescript(SCHEMA)
+        # Compatibilidad con bases de datos de versiones anteriores
+        cols = {r[1] for r in c.execute("PRAGMA table_info(ventas_contado)")}
+        for col in ("cliente_id", "pedido_id"):
+            if col not in cols:
+                c.execute(f"ALTER TABLE ventas_contado ADD COLUMN {col} INTEGER")
     return True
 
 
@@ -132,9 +199,7 @@ def save_cfg(d):
     with closing(conn()) as c, c:
         c.executemany(
             "INSERT INTO config(clave, valor) VALUES (?, ?) "
-            "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor",
-            list(d.items()),
-        )
+            "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor", list(d.items()))
 
 
 init_db()
@@ -167,6 +232,11 @@ def fecha_larga(s):
     return datetime.strptime(s, FMT).strftime("%d/%m/%Y  %I:%M %p")
 
 
+def con_hora(d):
+    """Fecha elegida por el usuario + hora actual → texto para guardar."""
+    return datetime.combine(d, ahora().time()).strftime(FMT)
+
+
 def quincena(d):
     """Q1: del 1 al 15 · Q2: del 16 a fin de mes."""
     if d.day <= 15:
@@ -177,6 +247,18 @@ def quincena(d):
 def quincena_label(d):
     ini, fin, n = quincena(d)
     return f"Quincena {n} · {ini.day} al {fin.day} de {MESES[d.month - 1]} {d.year}"
+
+
+def mes_rango(d):
+    return d.replace(day=1), d.replace(day=calendar.monthrange(d.year, d.month)[1])
+
+
+def mes_atras(d, k):
+    y, m = d.year, d.month - k
+    while m < 1:
+        m += 12
+        y -= 1
+    return date(y, m, 1)
 
 
 def flash(msg, kind="success"):
@@ -191,14 +273,20 @@ def wa_link(tel, texto):
     return f"{base}?text={quote(texto)}"
 
 
+def flat(s):
+    return " ".join(s.split())
+
+
 def kpi_grid(items):
-    """items: lista de (etiqueta, valor, tono) → rejilla de tarjetas (2 columnas en móvil)."""
     cards = "".join(
-        f'<div class="kpi {tono}"><div class="l">{esc(label)}</div><div class="v">{esc(str(value))}</div></div>'
-        for label, value, tono in items
-    )
+        f'<div class="kpi {tono}"><div class="l">{h(label)}</div><div class="v">{h(value)}</div></div>'
+        for label, value, tono in items)
     st.markdown(f'<div class="kpi-grid">{cards}</div>', unsafe_allow_html=True)
 
+
+def titulo(texto, sub=""):
+    st.markdown(flat(f'<div class="ptitle">{h(texto)}</div>'
+                     f'<div class="psub">{h(sub)}</div>'), unsafe_allow_html=True)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -227,6 +315,30 @@ def resumen_clientes(ini, fin, cliente_id=None):
     return q(sql, params)
 
 
+def _suma(sql, ini, fin):
+    return float(q1(sql, (ini.isoformat(), fin.isoformat()))[0] or 0)
+
+
+def ventas_rango(ini, fin):
+    cred = _suma("SELECT SUM(monto) FROM movimientos_credito WHERE tipo='CARGO' "
+                 "AND date(fecha) BETWEEN ? AND ?", ini, fin)
+    cont = _suma("SELECT SUM(total) FROM ventas_contado WHERE date(fecha) BETWEEN ? AND ?", ini, fin)
+    return cred + cont
+
+
+def abonos_rango(ini, fin):
+    return _suma("SELECT SUM(monto) FROM movimientos_credito WHERE tipo='ABONO' "
+                 "AND date(fecha) BETWEEN ? AND ?", ini, fin)
+
+
+def compras_rango(ini, fin):
+    return _suma("SELECT SUM(monto) FROM compras WHERE date(fecha) BETWEEN ? AND ?", ini, fin)
+
+
+def gastos_rango(ini, fin):
+    return _suma("SELECT SUM(monto) FROM gastos WHERE date(fecha) BETWEEN ? AND ?", ini, fin)
+
+
 def registrar_pago(cid, monto, metodo, nota=""):
     monto = round(float(monto), 2)
     if monto <= 0:
@@ -248,27 +360,49 @@ def registrar_pago(cid, monto, metodo, nota=""):
     return pid
 
 
-def procesar_venta(items, cliente_id, metodo):
-    """Descuenta stock y registra la venta (contado) o el cargo en la cuenta única del cliente."""
+def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
+    total = round(sum(i["precio"] * i["cant"] for i in items), 2)
     with closing(conn()) as c, c:
-        for it in items:
-            row = c.execute("SELECT stock FROM productos WHERE id=?", (it["pid"],)).fetchone()
-            if row is None or row["stock"] < it["cant"]:
-                raise ValueError(f"Stock insuficiente para «{it['nombre']}».")
+        pid = c.execute(
+            "INSERT INTO pedidos(cliente_id, fecha, estado, forma_pago, metodo, total, nota) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (cliente_id, ahora().strftime(FMT), "Pendiente", forma_pago, metodo, total, nota)).lastrowid
+        c.executemany(
+            "INSERT INTO pedido_items(pedido_id, producto_id, nombre, precio, cantidad) VALUES (?,?,?,?,?)",
+            [(pid, i["pid"], i["nombre"], i["precio"], i["cant"]) for i in items])
+    if entregar_ya:
+        entregar_pedido(pid)
+    return pid
+
+
+def entregar_pedido(pid):
+    """Entrega: descuenta stock y registra la venta (contado) o el cargo en la cuenta única."""
+    with closing(conn()) as c, c:
+        p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
+        if p is None or p["estado"] in ("Entregado", "Cancelado"):
+            raise ValueError("Este pedido ya está cerrado.")
+        items = c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall()
+        if not items:
+            raise ValueError("El pedido no tiene artículos.")
+        if p["forma_pago"] == "Crédito" and not p["cliente_id"]:
+            raise ValueError("Un pedido a crédito necesita un cliente.")
         f = ahora().strftime(FMT)
         for it in items:
-            c.execute("UPDATE productos SET stock = stock - ? WHERE id=?", (it["cant"], it["pid"]))
-            if cliente_id:
+            if it["producto_id"]:
+                c.execute("UPDATE productos SET stock = MAX(stock - ?, 0) WHERE id=?",
+                          (it["cantidad"], it["producto_id"]))
+            if p["forma_pago"] == "Crédito":
                 c.execute(
                     "INSERT INTO movimientos_credito(cliente_id, fecha, tipo, monto, descripcion, producto_id, cantidad) "
                     "VALUES (?,?,?,?,?,?,?)",
-                    (cliente_id, f, "CARGO", round(it["precio"] * it["cant"], 2),
-                     f"{it['cant']} × {it['nombre']}", it["pid"], it["cant"]))
-        if not cliente_id:
-            total = sum(it["precio"] * it["cant"] for it in items)
-            detalle = ", ".join(f"{it['cant']} × {it['nombre']}" for it in items)
-            c.execute("INSERT INTO ventas_contado(fecha, total, metodo, detalle) VALUES (?,?,?,?)",
-                      (f, round(total, 2), metodo, detalle))
+                    (p["cliente_id"], f, "CARGO", round(it["precio"] * it["cantidad"], 2),
+                     f"Pedido #{pid} · {it['cantidad']} × {it['nombre']}", it["producto_id"], it["cantidad"]))
+        if p["forma_pago"] != "Crédito":
+            detalle = ", ".join(f"{i['cantidad']} × {i['nombre']}" for i in items)
+            c.execute("INSERT INTO ventas_contado(fecha, total, metodo, detalle, cliente_id, pedido_id) "
+                      "VALUES (?,?,?,?,?,?)", (f, p["total"], p["metodo"] or "Efectivo", detalle,
+                                               p["cliente_id"], pid))
+        c.execute("UPDATE pedidos SET estado='Entregado', fecha_entrega=? WHERE id=?", (f, pid))
 
 
 def procesar_imagen(archivo):
@@ -279,6 +413,22 @@ def procesar_imagen(archivo):
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=85)
     return buf.getvalue()
+
+
+def alertas():
+    hoy = ahora().date()
+    ini, fin, _ = quincena(hoy)
+    out = []
+    pend = [r for r in resumen_clientes(ini, fin) if r["saldo"] > 0.005 and r["abonado_q"] <= 0]
+    if pend:
+        out.append(f"{len(pend)} cliente(s) sin abonar en esta quincena (ver Cobros).")
+    bajo = q1("SELECT COUNT(*) FROM productos WHERE stock <= 2")[0]
+    if bajo:
+        out.append(f"{bajo} producto(s) con stock bajo o agotado (ver Inventario).")
+    rec = q1("SELECT COUNT(*) FROM pedidos WHERE estado='Recibido'")[0]
+    if rec:
+        out.append(f"{rec} pedido(s) recibidos listos para entregar (ver Pedidos).")
+    return out
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -312,19 +462,20 @@ def datos_recibo(pid):
 
 def comprobante_png(p):
     W, H, PAD = 800, 1080, 60
-    VERDE, ROJO = (22, 163, 74), (220, 38, 38)
-    OSCURO, GRIS, CLARO = (17, 24, 39), (107, 114, 128), (243, 244, 246)
+    MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
+    OSCURO, GRIS, CLARO = (59, 29, 36), (107, 114, 128), (253, 231, 241)
+    ORO = (232, 194, 122)
 
-    img = Image.new("RGB", (W, H), (229, 231, 235))
+    img = Image.new("RGB", (W, H), (251, 226, 239))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((30, 30, W - 30, H - 30), radius=28, fill="white")
-    d.rounded_rectangle((30, 30, W - 30, 240), radius=28, fill=VERDE)
-    d.rectangle((30, 140, W - 30, 240), fill=VERDE)
+    d.rounded_rectangle((30, 30, W - 30, 240), radius=28, fill=MAGENTA)
+    d.rectangle((30, 140, W - 30, 240), fill=MAGENTA)
+    d.line((PAD + 150, 232, W - PAD - 150, 232), fill=ORO, width=4)
 
-    nombre = CFG["nombre_negocio"][:30]
-    d.text((W / 2, 95), nombre, font=font(44, True), fill="white", anchor="mm")
-    d.text((W / 2, 155), "COMPROBANTE DE PAGO", font=font(24), fill=(220, 252, 231), anchor="mm")
-    d.text((W / 2, 200), f"Recibo N° {recibo_num(p['id'])}", font=font(28, True), fill="white", anchor="mm")
+    d.text((W / 2, 95), CFG["nombre_negocio"][:30], font=font(42, True), fill="white", anchor="mm")
+    d.text((W / 2, 155), "COMPROBANTE DE PAGO", font=font(24), fill=CLARO, anchor="mm")
+    d.text((W / 2, 200), f"Recibo N° {recibo_num(p['id'])}", font=font(28, True), fill=ORO, anchor="mm")
 
     d.text((W / 2, 300), "MONTO ABONADO", font=font(22), fill=GRIS, anchor="mm")
     d.text((W / 2, 370), money(p["monto"]), font=font(76, True), fill=VERDE, anchor="mm")
@@ -332,7 +483,7 @@ def comprobante_png(p):
     def fila(y, etiqueta, valor, color=OSCURO):
         d.text((PAD + 20, y), etiqueta, font=font(26), fill=GRIS, anchor="lm")
         d.text((W - PAD - 20, y), valor, font=font(28, True), fill=color, anchor="rm")
-        d.line((PAD, y + 36, W - PAD, y + 36), fill=(229, 231, 235), width=2)
+        d.line((PAD, y + 36, W - PAD, y + 36), fill=(243, 214, 228), width=2)
 
     fila(480, "Fecha y hora", fecha_larga(p["fecha"]))
     fila(555, "Cliente", p["cliente"][:26])
@@ -346,7 +497,6 @@ def comprobante_png(p):
         d.text((W / 2, 931), "¡Cuenta al día!", font=font(44, True), fill=VERDE, anchor="mm")
     else:
         d.text((W / 2, 931), money(p["saldo_nuevo"]), font=font(44, True), fill=ROJO, anchor="mm")
-
     d.text((W / 2, 1010), "¡Gracias por su pago!", font=font(24), fill=GRIS, anchor="mm")
     buf = io.BytesIO()
     img.save(buf, "PNG")
@@ -405,24 +555,102 @@ def mostrar_comprobante(pid, prefijo):
 
 
 # ═══════════════════════════════════════════════════════════════
+# Elementos gráficos (logo, iconos, banner)
+# ═══════════════════════════════════════════════════════════════
+ICONS = {
+    "bag": '<path d="M5 8h14l1 12H4z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/>',
+    "users": '<circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5"/>'
+             '<circle cx="17" cy="9" r="2.3"/><path d="M17 14c2.5 0 4 1.5 4 4"/>',
+    "dollar": '<path d="M12 3v18"/><path d="M16.5 7c-.8-1.3-2.4-2-4.5-2-2.6 0-4 1.2-4 2.8s1.4 2.5 4 3 4 1.3 4 3.2-1.5 3-4 3c-2.1 0-3.8-.7-4.7-2"/>',
+    "bars": '<rect x="4" y="12" width="4" height="8" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/>'
+            '<rect x="16" y="9" width="4" height="11" rx="1"/>',
+    "cart": '<path d="M3 4h2l2.5 11h10L20 7H6.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/>',
+    "tag": '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.3"/>',
+    "coins": '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v5c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/>'
+             '<path d="M5 11v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5"/>',
+    "bolt": '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+    "bell": '<path d="M6 17v-6a6 6 0 0 1 12 0v6l1.5 2h-15z"/><path d="M10 21a2 2 0 0 0 4 0"/>',
+}
+
+
+def svg(name, size=34):
+    return (f'<svg viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" stroke="currentColor" '
+            f'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{ICONS[name]}</svg>')
+
+
+def swoosh(uid, w=260, heart=True):
+    corazon = ('<path d="M228 8c-4-6-14-2-10 7 3 6 10 10 10 10s7-4 10-10c4-9-6-13-10-7z" '
+               f'stroke="url(#{uid})" fill="none" stroke-width="2.5" stroke-linejoin="round"/>') if heart else ""
+    return flat(f'''<svg viewBox="0 0 260 46" width="{w}" class="swoosh">
+      <defs><linearGradient id="{uid}" x1="0" x2="1">
+        <stop offset="0" stop-color="#f3d38a"/><stop offset=".5" stop-color="#c8903a"/>
+        <stop offset="1" stop-color="#f3d38a"/></linearGradient></defs>
+      <path d="M4 38C60 46 120 18 190 30c20 4 28-2 36-12" stroke="url(#{uid})" fill="none"
+        stroke-width="2.6" stroke-linecap="round"/>{corazon}</svg>''')
+
+
+def logo_html(dark=False):
+    cls = "logo dark" if dark else "logo"
+    return flat(f'''<div class="{cls}">
+      <svg viewBox="0 0 80 92" width="62" class="logo-bag">
+        <path d="M16 32h48l5 54H11z" fill="none" stroke="#e8c27a" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M28 32V24a12 12 0 0 1 24 0v8" fill="none" stroke="#e8c27a" stroke-width="3"/>
+        <path d="M40 74C24 64 22 52 30 48c5-2 9 1 10 4 1-3 5-6 10-4 8 4 6 16-10 26z" fill="#f472b6"/>
+        <rect x="52" y="76" width="10" height="9" rx="2" fill="#e8c27a"/></svg>
+      <div class="script">Compulsivas</div>
+      <div class="sub">SHOWROOM</div>
+      {swoosh("gl" + ("d" if dark else "l"), 170, heart=False)}</div>''')
+
+
+def banner_html():
+    return flat('''<div class="banner">
+      <svg viewBox="0 0 270 200" class="bnr-svg">
+        <path d="M10 70 L112 58 L122 192 L2 192 Z" fill="#d81b78"/>
+        <path d="M50 62C50 22 96 18 100 58" stroke="#d4a24c" stroke-width="4" fill="none"/>
+        <rect x="58" y="76" width="160" height="116" rx="4" fill="#fff" stroke="#f3d6e4" stroke-width="2"/>
+        <path d="M98 78C98 22 180 22 180 78" stroke="#d4a24c" stroke-width="5" fill="none"/>
+        <path d="M138 74C104 36 82 62 112 84z" fill="#e91e8c"/>
+        <path d="M138 74C172 36 194 62 164 84z" fill="#e91e8c"/>
+        <path d="M130 80 112 124 126 118z" fill="#c2185b"/><path d="M146 80 164 124 150 118z" fill="#c2185b"/>
+        <circle cx="138" cy="78" r="11" fill="#c2185b"/>
+        <text x="138" y="150" font-family="Great Vibes, cursive" font-size="26" fill="#b0105a"
+          text-anchor="middle">Compulsivas</text>
+        <text x="138" y="170" font-family="Poppins, sans-serif" font-size="8" letter-spacing="3"
+          fill="#6b6b6b" text-anchor="middle">SHOWROOM</text></svg>
+      <div class="bnr-text"><div class="script">Compulsivas</div>
+        <div class="sub">SHOWROOM</div>''' + swoosh("gb", 280, heart=False) + '</div></div>')
+
+
+# ═══════════════════════════════════════════════════════════════
 # Navegación (callbacks)
 # ═══════════════════════════════════════════════════════════════
 
 
+def go(pagina):
+    st.session_state["nav"] = pagina
+    if pagina == "Clientes":
+        st.session_state["cli_sel"] = None
+
+
+def salir():
+    st.session_state["auth"] = False
+
+
 def ir_a_pago(cid):
     st.session_state["pago_cliente"] = cid
-    st.session_state["nav"] = "💵 Pagos"
+    st.session_state["nav"] = "Abonos"
 
 
-def ir_a_venta(cid):
-    st.session_state["venta_tipo"] = "Crédito a cuenta de cliente"
-    st.session_state["venta_cliente"] = cid
-    st.session_state["nav"] = "🛒 Vender"
+def ir_a_pedido(cid):
+    st.session_state["ped_forma"] = "Crédito"
+    st.session_state["ped_cli"] = cid
+    st.session_state["ped_open"] = True
+    st.session_state["nav"] = "Pedidos"
 
 
 def abrir_cuenta(cid):
     st.session_state["cli_sel"] = cid
-    st.session_state["nav"] = "👥 Clientes"
+    st.session_state["nav"] = "Clientes"
 
 
 def cerrar_cuenta():
@@ -434,6 +662,66 @@ def cerrar_cuenta():
 # ═══════════════════════════════════════════════════════════════
 
 
+def page_inicio():
+    hoy = ahora().date()
+    mi, mf = mes_rango(hoy)
+    activos = q1("SELECT COUNT(*) FROM pedidos WHERE estado NOT IN ('Entregado','Cancelado')")[0]
+    nclientes = q1("SELECT COUNT(*) FROM clientes")[0]
+    abonos, ventas = abonos_rango(mi, mf), ventas_rango(mi, mf)
+    compras, gastos = compras_rango(mi, mf), gastos_rango(mi, mf)
+    avisos = alertas()
+    punto = '<span class="dot"></span>' if avisos else ""
+
+    st.markdown(flat(f'''
+    <div class="topbar">
+      <div><div class="hello">¡Bienvenida!</div>
+        <div class="panel">Panel de Administración</div>{swoosh("gh", 270)}</div>
+      <div class="topicons">
+        <div class="circ" style="color:#3b1d24">{svg("bell", 26)}{punto}</div>
+        <div class="circ pink"><svg viewBox="0 0 24 24" width="28" height="28" fill="#b0105a">
+          <circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg></div>
+      </div></div>
+    <div class="kgrid">
+      <div class="kcard">{svg("bag")}<div class="kl">Pedidos</div><div class="kv">{activos}</div></div>
+      <div class="kcard">{svg("users")}<div class="kl">Clientes</div><div class="kv">{nclientes}</div></div>
+      <div class="kcard">{svg("dollar")}<div class="kl">Abonos</div><div class="kv">{h(money(abonos))}</div></div>
+      <div class="kcard">{svg("bars")}<div class="kl">Ventas</div><div class="kv">{h(money(ventas))}</div></div>
+    </div>
+    <div class="sec">{svg("bolt", 30)}<span>Accesos rápidos</span></div>'''), unsafe_allow_html=True)
+
+    with st.container(key="qa"):
+        a, b, c = st.columns(3)
+        a.button("Registrar Compra", key="qa_compra", type="primary", icon=":material/add_shopping_cart:",
+                 on_click=go, args=("Compras",))
+        b.button("Clientes y Expedientes", key="qa_clientes", icon=":material/groups:",
+                 on_click=go, args=("Clientes",))
+        c.button("Gestor de Pedidos", key="qa_pedidos", icon=":material/checklist:",
+                 on_click=go, args=("Pedidos",))
+        d, e, f = st.columns(3)
+        d.button("Registrar Abonos", key="qa_abonos", icon=":material/payments:",
+                 on_click=go, args=("Abonos",))
+        e.button("Cobros", key="qa_cobros", icon=":material/toll:", on_click=go, args=("Cobros",))
+        f.button("Finanzas y Reportes", key="qa_reportes", icon=":material/bar_chart:",
+                 on_click=go, args=("Reportes",))
+
+    st.markdown(flat(f'''
+    <div class="sec"><svg viewBox="0 0 24 24" width="30" height="30" fill="#c2185b">
+      <rect x="3" y="12" width="5" height="9" rx="1"/><rect x="10" y="4" width="5" height="17" rx="1"/>
+      <rect x="17" y="9" width="4" height="12" rx="1"/></svg><span>Resumen del mes</span></div>
+    <div class="rcard">
+      <div>{svg("cart", 38)}<div class="kl">Compras</div><div class="kv">{h(money(compras))}</div></div>
+      <div>{svg("tag", 38)}<div class="kl">Ventas</div><div class="kv">{h(money(ventas))}</div></div>
+      <div>{svg("coins", 38)}<div class="kl">Gastos</div><div class="kv">{h(money(gastos))}</div></div>
+    </div>'''), unsafe_allow_html=True)
+    st.markdown(banner_html(), unsafe_allow_html=True)
+
+    if avisos:
+        with st.expander(f"🔔 Alertas ({len(avisos)})", expanded=True):
+            for a in avisos:
+                st.write("• " + a)
+
+
+# ── Cobros ──────────────────────────────────────────────────────
 def page_cobros():
     hoy = ahora().date()
     ini, fin, n = quincena(hoy)
@@ -443,9 +731,7 @@ def page_cobros():
     al_dia = [r for r in con_saldo if r["abonado_q"] > 0]
     cuotas_pend = sum(min(r["cuota_quincenal"], r["saldo"]) for r in pendientes)
 
-    st.subheader("Pendientes de Cobro (Quincena Actual)")
-    st.caption(f"{quincena_label(hoy)} · Hoy {hoy.strftime('%d/%m/%Y')}")
-
+    titulo("Pendientes de Cobro (Quincena Actual)", f"{quincena_label(hoy)} · Hoy {hoy.strftime('%d/%m/%Y')}")
     kpi_grid([
         ("Total por cobrar", money(sum(r["saldo"] for r in con_saldo)), "blue"),
         ("Pendientes esta quincena", len(pendientes), "red" if pendientes else "green"),
@@ -465,15 +751,14 @@ def page_cobros():
                 estado, tono = f"Pendiente · {dias} d", "amber"
             else:
                 estado, tono = f"Atrasado {dias} días", "red"
-            ult = fecha_corta(r["ultimo_abono"])
             with st.container(border=True):
-                st.markdown(
-                    f'<div class="chead"><span class="cname">{esc(r["nombre"])}</span>'
-                    f'<span class="badge {tono}">{esc(estado)}</span></div>'
+                st.markdown(flat(
+                    f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
+                    f'<span class="badge {tono}">{h(estado)}</span></div>'
                     f'<div class="cgrid">'
-                    f'<div><small>Cuota quincenal</small><b>{money(r["cuota_quincenal"])}</b></div>'
-                    f'<div><small>Saldo total</small><b>{money(r["saldo"])}</b></div>'
-                    f'<div><small>Último abono</small><b>{ult}</b></div></div>',
+                    f'<div><small>Cuota quincenal</small><b>{h(money(r["cuota_quincenal"]))}</b></div>'
+                    f'<div><small>Saldo total</small><b>{h(money(r["saldo"]))}</b></div>'
+                    f'<div><small>Último abono</small><b>{fecha_corta(r["ultimo_abono"])}</b></div></div>'),
                     unsafe_allow_html=True)
                 b1, b2 = st.columns(2)
                 b1.button("💵 Registrar abono", key=f"ab_{r['id']}", type="primary",
@@ -486,17 +771,18 @@ def page_cobros():
     if al_dia:
         with st.expander(f"✅ Clientes que ya abonaron esta quincena ({len(al_dia)})"):
             for r in al_dia:
-                st.markdown(
-                    f'<div class="chead"><span class="cname">{esc(r["nombre"])}</span>'
-                    f'<span class="badge green">Abonó {money(r["abonado_q"])}</span></div>',
+                st.markdown(flat(
+                    f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
+                    f'<span class="badge green">Abonó {h(money(r["abonado_q"]))}</span></div>'),
                     unsafe_allow_html=True)
 
 
+# ── Clientes y expedientes ──────────────────────────────────────
 def page_clientes():
     if st.session_state.get("cli_sel"):
         return page_cuenta(st.session_state["cli_sel"])
 
-    st.subheader("Clientes")
+    titulo("Clientes y Expedientes", "Una sola cuenta de crédito por cliente")
     with st.expander("➕ Nuevo cliente"):
         with st.form("nuevo_cliente", clear_on_submit=True):
             nombre = st.text_input("Nombre completo")
@@ -523,15 +809,15 @@ def page_clientes():
     for r in filas:
         with st.container(border=True):
             debe = r["saldo"] > 0.005
-            badge = (f'<span class="badge red">Debe {money(r["saldo"])}</span>' if debe
+            badge = (f'<span class="badge red">Debe {h(money(r["saldo"]))}</span>' if debe
                      else '<span class="badge green">Al día</span>')
-            st.markdown(
-                f'<div class="chead"><span class="cname">{esc(r["nombre"])}</span>{badge}</div>'
-                f'<div class="cgrid"><div><small>Cuota quincenal</small><b>{money(r["cuota_quincenal"])}</b></div>'
-                f'<div><small>Teléfono</small><b>{esc(r["telefono"] or "—")}</b></div>'
-                f'<div><small>Último abono</small><b>{fecha_corta(r["ultimo_abono"])}</b></div></div>',
+            st.markdown(flat(
+                f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>{badge}</div>'
+                f'<div class="cgrid"><div><small>Cuota quincenal</small><b>{h(money(r["cuota_quincenal"]))}</b></div>'
+                f'<div><small>Teléfono</small><b>{h(r["telefono"] or "—")}</b></div>'
+                f'<div><small>Último abono</small><b>{fecha_corta(r["ultimo_abono"])}</b></div></div>'),
                 unsafe_allow_html=True)
-            st.button("Abrir cuenta", key=f"cta_{r['id']}", on_click=abrir_cuenta, args=(r["id"],))
+            st.button("Abrir expediente", key=f"cta_{r['id']}", on_click=abrir_cuenta, args=(r["id"],))
 
 
 def page_cuenta(cid):
@@ -542,8 +828,7 @@ def page_cuenta(cid):
         st.rerun()
     r = res[0]
     st.button("← Volver a clientes", on_click=cerrar_cuenta)
-    st.subheader(r["nombre"])
-    st.caption(f"📞 {r['telefono'] or 'Sin teléfono'}")
+    titulo(r["nombre"], f"📞 {r['telefono'] or 'Sin teléfono'}")
 
     tot = q1("SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto END),0) AS cargos, "
              "COALESCE(SUM(CASE WHEN tipo='ABONO' THEN monto END),0) AS abonos "
@@ -557,7 +842,7 @@ def page_cuenta(cid):
 
     a, b = st.columns(2)
     a.button("💵 Registrar abono", on_click=ir_a_pago, args=(cid,), type="primary", key="cu_ab")
-    b.button("🛒 Cargar venta a crédito", on_click=ir_a_venta, args=(cid,), key="cu_vt")
+    b.button("🛍️ Nuevo pedido a crédito", on_click=ir_a_pedido, args=(cid,), key="cu_vt")
 
     st.markdown("##### Historial de la cuenta")
     mov = q("SELECT fecha, tipo, monto, descripcion FROM movimientos_credito "
@@ -567,10 +852,7 @@ def page_cuenta(cid):
     else:
         saldo, filas = 0.0, []
         for m in mov:
-            if m["tipo"] == "CARGO":
-                saldo += m["monto"]
-            else:
-                saldo -= m["monto"]
+            saldo += m["monto"] if m["tipo"] == "CARGO" else -m["monto"]
             filas.append({
                 "Fecha": fecha_larga(m["fecha"]),
                 "Movimiento": "🔴 Compra" if m["tipo"] == "CARGO" else "🟢 Abono",
@@ -580,6 +862,13 @@ def page_cuenta(cid):
                 "Saldo": money(saldo),
             })
         st.dataframe(pd.DataFrame(filas[::-1]), hide_index=True)
+
+    peds = q("SELECT id, fecha, estado, forma_pago, total FROM pedidos WHERE cliente_id=? ORDER BY id DESC", (cid,))
+    if peds:
+        with st.expander(f"📋 Pedidos de este cliente ({len(peds)})"):
+            st.dataframe(pd.DataFrame([{
+                "Pedido": f"#{p['id']}", "Fecha": fecha_corta(p["fecha"]), "Estado": p["estado"],
+                "Pago": p["forma_pago"], "Total": money(p["total"])} for p in peds]), hide_index=True)
 
     with st.expander("➕ Cargo manual (artículo fuera del catálogo)"):
         with st.form(f"cargo_manual_{cid}", clear_on_submit=True):
@@ -608,182 +897,230 @@ def page_cuenta(cid):
                        (nombre.strip(), tel.strip(), cuota, cid))
                     flash("Cliente actualizado.")
                     st.rerun()
-        if mov:
-            st.caption("Solo se pueden eliminar clientes sin movimientos.")
-        else:
-            if st.checkbox("Confirmo que quiero eliminar este cliente", key=f"conf_del_cli_{cid}"):
-                if st.button("🗑️ Eliminar cliente", key=f"del_cli_{cid}"):
-                    ex("DELETE FROM clientes WHERE id=?", (cid,))
-                    st.session_state["cli_sel"] = None
-                    flash("Cliente eliminado.")
-                    st.rerun()
+        if mov or peds:
+            st.caption("Solo se pueden eliminar clientes sin movimientos ni pedidos.")
+        elif st.checkbox("Confirmo que quiero eliminar este cliente", key=f"conf_del_cli_{cid}"):
+            if st.button("🗑️ Eliminar cliente", key=f"del_cli_{cid}"):
+                ex("DELETE FROM clientes WHERE id=?", (cid,))
+                st.session_state["cli_sel"] = None
+                flash("Cliente eliminado.")
+                st.rerun()
 
 
-def page_productos():
-    st.subheader("Catálogo de productos")
-    with st.expander("➕ Nuevo producto"):
-        with st.form("nuevo_prod", clear_on_submit=True):
-            nombre = st.text_input("Nombre")
-            cat = st.text_input("Categoría", placeholder="Ej: Ropa, Electrodomésticos…")
-            c1, c2 = st.columns(2)
-            precio = c1.number_input("Precio", min_value=0.0, step=1000.0)
-            stock = c2.number_input("Stock disponible", min_value=0, step=1)
-            foto = st.file_uploader("Imagen (opcional)", type=["png", "jpg", "jpeg", "webp"])
-            if st.form_submit_button("Guardar producto", type="primary"):
-                if not nombre.strip():
-                    st.error("Escribe el nombre del producto.")
-                else:
-                    ex("INSERT INTO productos(nombre, categoria, precio, stock, imagen) VALUES (?,?,?,?,?)",
-                       (nombre.strip(), cat.strip(), precio, int(stock), procesar_imagen(foto)))
-                    flash(f"Producto «{nombre.strip()}» agregado.")
-                    st.rerun()
-
-    prods = q("SELECT * FROM productos ORDER BY nombre COLLATE NOCASE")
-    if not prods:
-        st.info("Tu catálogo está vacío. Agrega tu primer producto.")
-        return
-    cats = sorted({p["categoria"] for p in prods if p["categoria"]})
-    f1, f2 = st.columns([2, 1])
-    buscar = f1.text_input("🔎 Buscar producto")
-    cat_sel = f2.selectbox("Categoría", ["Todas"] + cats)
-    for p in prods:
-        if buscar and buscar.lower() not in p["nombre"].lower():
-            continue
-        if cat_sel != "Todas" and p["categoria"] != cat_sel:
-            continue
-        with st.container(border=True):
-            ci, cd = st.columns([1, 4])
-            if p["imagen"]:
-                ci.image(p["imagen"], width=90)
-            else:
-                ci.markdown('<div class="noimg">📦</div>', unsafe_allow_html=True)
-            tono = "red" if p["stock"] <= 0 else ("amber" if p["stock"] <= 3 else "green")
-            etiqueta = "Agotado" if p["stock"] <= 0 else f"Stock: {p['stock']}"
-            cd.markdown(
-                f'<div class="chead"><span class="cname">{esc(p["nombre"])}</span>'
-                f'<span class="badge {tono}">{etiqueta}</span></div>'
-                f'<div class="cgrid"><div><small>Precio</small><b>{money(p["precio"])}</b></div>'
-                f'<div><small>Categoría</small><b>{esc(p["categoria"] or "—")}</b></div></div>',
-                unsafe_allow_html=True)
-            with st.expander("✏️ Editar"):
-                with st.form(f"edit_prod_{p['id']}"):
-                    n = st.text_input("Nombre", p["nombre"])
-                    cg = st.text_input("Categoría", p["categoria"] or "")
-                    e1, e2 = st.columns(2)
-                    pr = e1.number_input("Precio", min_value=0.0, step=1000.0, value=float(p["precio"]))
-                    sk = e2.number_input("Stock", min_value=0, step=1, value=int(p["stock"]))
-                    nueva = st.file_uploader("Cambiar imagen", type=["png", "jpg", "jpeg", "webp"],
-                                             key=f"img_{p['id']}")
-                    conf = st.checkbox("Confirmo eliminar este producto")
-                    g, e = st.columns(2)
-                    guardar = g.form_submit_button("Guardar", type="primary")
-                    borrar = e.form_submit_button("Eliminar")
-                    if guardar:
-                        if not n.strip():
-                            st.error("El nombre no puede quedar vacío.")
-                        else:
-                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, "
-                               "imagen=COALESCE(?, imagen) WHERE id=?",
-                               (n.strip(), cg.strip(), pr, int(sk), procesar_imagen(nueva), p["id"]))
-                            flash("Producto actualizado.")
-                            st.rerun()
-                    if borrar:
-                        if conf:
-                            ex("DELETE FROM productos WHERE id=?", (p["id"],))
-                            flash("Producto eliminado.")
-                            st.rerun()
-                        else:
-                            st.warning("Marca la casilla de confirmación para eliminar.")
+# ── Pedidos ─────────────────────────────────────────────────────
+def quitar_ped(i):
+    st.session_state["ped_items"].pop(i)
 
 
-def quitar_item(i):
-    st.session_state["carrito"].pop(i)
-
-
-def page_ventas():
-    st.subheader("Vender")
-    st.session_state.setdefault("carrito", [])
-    carrito = st.session_state["carrito"]
-
-    tipo = st.radio("Tipo de venta", ["Contado", "Crédito a cuenta de cliente"],
-                    horizontal=True, key="venta_tipo")
-    credito = tipo.startswith("Crédito")
-    cid = None
-    if credito:
+def form_nuevo_pedido():
+    items = st.session_state.setdefault("ped_items", [])
+    abierto = bool(items) or st.session_state.get("ped_open", False)
+    with st.expander("➕ Nuevo pedido / venta", expanded=abierto):
+        forma = st.radio("Forma de pago", ["Contado", "Crédito"], horizontal=True, key="ped_forma")
+        credito = forma == "Crédito"
         clientes = q("SELECT id, nombre FROM clientes ORDER BY nombre COLLATE NOCASE")
-        if not clientes:
-            st.warning("Primero crea un cliente en la pestaña Clientes.")
-            return
         nombres = {c["id"]: c["nombre"] for c in clientes}
-        if st.session_state.get("venta_cliente") not in nombres:
-            st.session_state.pop("venta_cliente", None)
-        cid = st.selectbox("Cliente", list(nombres), format_func=nombres.get, index=None,
-                           placeholder="Selecciona un cliente", key="venta_cliente")
-        if cid:
-            ini, fin, _ = quincena(ahora().date())
-            rc = resumen_clientes(ini, fin, cid)[0]
-            st.caption(f"Saldo actual: **{money(rc['saldo'])}** · Cuota quincenal: **{money(rc['cuota_quincenal'])}**")
+        if st.session_state.get("ped_cli") not in nombres:
+            st.session_state.pop("ped_cli", None)
+        cid = st.selectbox("Cliente" + ("" if credito else " (opcional)"), list(nombres),
+                           format_func=nombres.get, index=None, key="ped_cli",
+                           placeholder="Selecciona un cliente")
+        if credito and not clientes:
+            st.warning("Primero crea un cliente en la sección Clientes.")
 
-    prods = q("SELECT id, nombre, precio, stock FROM productos WHERE stock > 0 ORDER BY nombre COLLATE NOCASE")
-    if not prods:
-        st.warning("No hay productos con stock. Agrégalos en el catálogo.")
-    else:
+        prods = q("SELECT id, nombre, precio, stock FROM productos ORDER BY nombre COLLATE NOCASE")
         pmap = {p["id"]: p for p in prods}
-        if st.session_state.get("venta_prod") not in pmap:
-            st.session_state.pop("venta_prod", None)
-        pid = st.selectbox(
-            "Producto", list(pmap), key="venta_prod",
-            format_func=lambda i: f"{pmap[i]['nombre']} — {money(pmap[i]['precio'])} (stock {pmap[i]['stock']})")
-        p = pmap[pid]
-        disp = p["stock"] - sum(it["cant"] for it in carrito if it["pid"] == pid)
-        if disp <= 0:
-            st.caption("Ya agregaste todo el stock disponible de este producto.")
+        if st.session_state.get("ped_prod", 0) not in [0] + list(pmap):
+            st.session_state.pop("ped_prod", None)
+        sel = st.selectbox(
+            "Artículo", [0] + list(pmap), key="ped_prod",
+            format_func=lambda i: "✍️ Artículo libre (escribir)" if i == 0 else
+            f"{pmap[i]['nombre']} — {money(pmap[i]['precio'])} (stock {pmap[i]['stock']})")
+        if sel == 0:
+            nombre = st.text_input("Descripción del artículo", key="ped_libre_n")
+            precio = st.number_input("Precio unitario", min_value=0.0, step=1000.0, key="ped_libre_p")
         else:
-            cant = st.number_input("Cantidad", min_value=1, max_value=int(disp), value=1, step=1,
-                                   key=f"vc_{pid}_{disp}")
-            if st.button("➕ Agregar al carrito"):
-                for it in carrito:
-                    if it["pid"] == pid:
+            nombre, precio = pmap[sel]["nombre"], float(pmap[sel]["precio"])
+        cant = st.number_input("Cantidad", min_value=1, step=1, value=1, key="ped_cant")
+        if st.button("➕ Agregar artículo", key="ped_add"):
+            if not nombre.strip() or precio <= 0:
+                st.error("Indica la descripción y un precio mayor a cero.")
+            else:
+                for it in items:
+                    if it["pid"] == (sel or None) and it["nombre"] == nombre.strip() and it["precio"] == precio:
                         it["cant"] += int(cant)
                         break
                 else:
-                    carrito.append({"pid": pid, "nombre": p["nombre"], "precio": float(p["precio"]),
-                                    "cant": int(cant)})
+                    items.append({"pid": sel or None, "nombre": nombre.strip(), "precio": float(precio),
+                                  "cant": int(cant)})
                 st.rerun()
 
-    st.markdown("##### Carrito")
-    if not carrito:
-        st.caption("Aún no has agregado productos.")
+        if items:
+            st.markdown("**Artículos del pedido**")
+            for i, it in enumerate(items):
+                c1, c2 = st.columns([5, 1])
+                c1.markdown(f"{it['cant']} × {h(it['nombre'])} — **{h(money(it['precio'] * it['cant']))}**",
+                            unsafe_allow_html=True)
+                c2.button("🗑️", key=f"pedrm_{i}", on_click=quitar_ped, args=(i,))
+            total = sum(it["precio"] * it["cant"] for it in items)
+            kpi_grid([("Total del pedido", money(total), "blue")])
+            metodo = st.selectbox("Método de pago", METODOS, key="ped_metodo") if not credito else None
+            nota = st.text_input("Nota (opcional)", key="ped_nota")
+            ya = st.checkbox("Entregar de inmediato (venta directa)", key="ped_ya")
+            if st.button("✅ Guardar pedido", type="primary", key="ped_save"):
+                if credito and not cid:
+                    st.error("Selecciona el cliente al que se le cargará el crédito.")
+                else:
+                    try:
+                        pid = crear_pedido(cid, forma, metodo, items, nota.strip(), ya)
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        st.session_state["ped_items"] = []
+                        st.session_state["ped_open"] = False
+                        for k in ("ped_nota", "ped_libre_n"):
+                            st.session_state.pop(k, None)
+                        flash(f"Pedido #{pid} guardado" + (" y entregado." if ya else "."))
+                        st.rerun()
+
+
+def page_pedidos():
+    titulo("Gestor de Pedidos", "Del pedido a la entrega, con cobro de contado o a crédito")
+    form_nuevo_pedido()
+
+    filtro = st.selectbox("Mostrar", ["Activos", "Todos"] + ESTADOS, key="ped_filtro")
+    sql = ("SELECT p.*, c.nombre AS cliente, "
+           "(SELECT GROUP_CONCAT(cantidad || ' × ' || nombre, ', ') FROM pedido_items i WHERE i.pedido_id=p.id) AS detalle "
+           "FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id")
+    params = ()
+    if filtro == "Activos":
+        sql += " WHERE p.estado IN ('Pendiente','Pedido a proveedor','Recibido')"
+    elif filtro != "Todos":
+        sql += " WHERE p.estado = ?"
+        params = (filtro,)
+    pedidos = q(sql + " ORDER BY p.id DESC LIMIT 100", params)
+    if not pedidos:
+        st.info("No hay pedidos para mostrar.")
         return
-    for i, it in enumerate(carrito):
-        c1, c2 = st.columns([5, 1])
-        c1.markdown(f"**{it['cant']} × {esc(it['nombre'])}** — {money(it['precio'] * it['cant'])}")
-        c2.button("🗑️", key=f"rm_{i}_{it['pid']}", on_click=quitar_item, args=(i,))
-    total = sum(it["precio"] * it["cant"] for it in carrito)
-    kpi_grid([("Total de la venta", money(total), "blue")])
+    for p in pedidos:
+        with st.container(border=True):
+            quien = p["cliente"] or "Cliente de contado"
+            st.markdown(flat(
+                f'<div class="chead"><span class="cname">Pedido #{p["id"]} · {h(quien)}</span>'
+                f'<span class="badge {TONO_ESTADO[p["estado"]]}">{h(p["estado"])}</span></div>'
+                f'<div style="margin-bottom:8px">{h(p["detalle"] or "")}</div>'
+                f'<div class="cgrid"><div><small>Total</small><b>{h(money(p["total"]))}</b></div>'
+                f'<div><small>Pago</small><b>{h(p["forma_pago"])}</b></div>'
+                f'<div><small>Fecha</small><b>{fecha_corta(p["fecha"])}</b></div></div>'
+                + (f'<div style="margin-top:6px;opacity:.7">📝 {h(p["nota"])}</div>' if p["nota"] else "")),
+                unsafe_allow_html=True)
+            if p["estado"] in ACTIVOS:
+                c1, c2 = st.columns([2, 1])
+                nuevo = c1.selectbox("Estado", ACTIVOS, index=ACTIVOS.index(p["estado"]),
+                                     key=f"est_{p['id']}", label_visibility="collapsed")
+                if c2.button("Guardar estado", key=f"gest_{p['id']}"):
+                    ex("UPDATE pedidos SET estado=? WHERE id=?", (nuevo, p["id"]))
+                    flash(f"Pedido #{p['id']} → {nuevo}.")
+                    st.rerun()
+                c3, c4 = st.columns(2)
+                if c3.button("✅ Entregar", key=f"ent_{p['id']}", type="primary"):
+                    try:
+                        entregar_pedido(p["id"])
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        flash(f"Pedido #{p['id']} entregado. " + (
+                            "El monto se sumó a la cuenta del cliente." if p["forma_pago"] == "Crédito"
+                            else "Venta de contado registrada."))
+                        st.rerun()
+                if c4.button("Cancelar pedido", key=f"can_{p['id']}"):
+                    ex("UPDATE pedidos SET estado='Cancelado' WHERE id=?", (p["id"],))
+                    flash(f"Pedido #{p['id']} cancelado.")
+                    st.rerun()
 
-    metodo = None
-    if not credito:
-        metodo = st.selectbox("Método de pago", METODOS, key="venta_metodo")
-    listo = bool(carrito) and (not credito or cid)
-    if st.button("✅ Confirmar venta", type="primary", disabled=not listo):
-        try:
-            procesar_venta(carrito, cid, metodo)
-        except ValueError as e:
-            st.error(str(e))
-        else:
-            msg = (f"Venta a crédito registrada: {money(total)} sumados a la cuenta del cliente."
-                   if credito else f"Venta de contado registrada: {money(total)}.")
-            st.session_state["carrito"] = []
-            flash(msg)
-            st.rerun()
+
+# ── Compras (a proveedores) ─────────────────────────────────────
+def selector_mes(key):
+    hoy = ahora().date()
+    c1, c2 = st.columns(2)
+    mes = c1.selectbox("Mes", list(range(1, 13)), index=hoy.month - 1,
+                       format_func=lambda m: MESES[m - 1].capitalize(), key=f"{key}_m")
+    anio = c2.number_input("Año", min_value=2020, max_value=2100, value=hoy.year, step=1, key=f"{key}_a")
+    return mes_rango(date(int(anio), mes, 1))
 
 
-def page_pagos():
-    st.subheader("Registrar pago")
+def eliminar_ui(tabla, filas, etiqueta, key):
+    if not filas:
+        return
+    with st.expander("🗑️ Eliminar un registro"):
+        ids = [f["id"] for f in filas]
+        sel = st.selectbox("Registro", ids, format_func=lambda i: etiqueta(next(f for f in filas if f["id"] == i)),
+                           index=None, placeholder="Selecciona…", key=f"{key}_del")
+        if sel and st.checkbox("Confirmo que quiero eliminarlo", key=f"{key}_conf"):
+            if st.button("Eliminar", key=f"{key}_btn"):
+                with closing(conn()) as c, c:
+                    if tabla == "compras":
+                        r = c.execute("SELECT producto_id, cantidad FROM compras WHERE id=?", (sel,)).fetchone()
+                        if r and r["producto_id"] and r["cantidad"]:
+                            c.execute("UPDATE productos SET stock = MAX(stock - ?, 0) WHERE id=?",
+                                      (r["cantidad"], r["producto_id"]))
+                    c.execute(f"DELETE FROM {tabla} WHERE id=?", (sel,))
+                flash("Registro eliminado.")
+                st.rerun()
+
+
+def page_compras():
+    titulo("Compras", "Registra lo que compras a tus proveedores")
+    prods = q("SELECT id, nombre FROM productos ORDER BY nombre COLLATE NOCASE")
+    pmap = {p["id"]: p["nombre"] for p in prods}
+    with st.form("form_compra", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        fecha = c1.date_input("Fecha", value=ahora().date())
+        proveedor = c2.text_input("Proveedor")
+        desc = st.text_input("Descripción de la compra")
+        c3, c4 = st.columns(2)
+        monto = c3.number_input("Monto total", min_value=0.0, step=1000.0)
+        metodo = c4.selectbox("Método de pago", METODOS)
+        pid = st.selectbox("Producto del inventario (opcional)", list(pmap), format_func=pmap.get,
+                           index=None, placeholder="Ninguno")
+        cant = st.number_input("Cantidad recibida (se suma al stock)", min_value=0, step=1)
+        if st.form_submit_button("✅ Registrar compra", type="primary"):
+            if monto <= 0:
+                st.error("Indica el monto de la compra.")
+            else:
+                with closing(conn()) as c, c:
+                    c.execute("INSERT INTO compras(fecha, proveedor, descripcion, monto, metodo, producto_id, cantidad) "
+                              "VALUES (?,?,?,?,?,?,?)",
+                              (con_hora(fecha), proveedor.strip(), desc.strip(), monto, metodo, pid, int(cant)))
+                    if pid and cant > 0:
+                        c.execute("UPDATE productos SET stock = stock + ? WHERE id=?", (int(cant), pid))
+                flash(f"Compra de {money(monto)} registrada" + (" y stock actualizado." if pid and cant > 0 else "."))
+                st.rerun()
+
+    st.markdown("##### Compras del mes")
+    ini, fin = selector_mes("cmp")
+    filas = q("SELECT c.*, p.nombre AS producto FROM compras c LEFT JOIN productos p ON p.id=c.producto_id "
+              "WHERE date(c.fecha) BETWEEN ? AND ? ORDER BY c.fecha DESC, c.id DESC",
+              (ini.isoformat(), fin.isoformat()))
+    kpi_grid([("Total comprado", money(sum(f["monto"] for f in filas)), "amber"),
+              ("Compras registradas", len(filas), "blue")])
+    if not filas:
+        st.caption("No hay compras en este mes.")
+        return
+    st.dataframe(pd.DataFrame([{
+        "Fecha": fecha_corta(f["fecha"]), "Proveedor": f["proveedor"], "Descripción": f["descripcion"],
+        "Producto": f["producto"] or "", "Cant.": f["cantidad"] or "", "Método": f["metodo"],
+        "Monto": money(f["monto"])} for f in filas]), hide_index=True)
+    eliminar_ui("compras", filas,
+                lambda f: f"{fecha_corta(f['fecha'])} · {f['proveedor'] or 'Sin proveedor'} · {money(f['monto'])}", "cmp")
+
+
+# ── Abonos ──────────────────────────────────────────────────────
+def page_abonos():
+    titulo("Registrar Abonos", "Abonos parciales o totales a la cuenta única del cliente")
     clientes = q("SELECT id, nombre FROM clientes ORDER BY nombre COLLATE NOCASE")
     if not clientes:
-        st.info("Primero crea un cliente en la pestaña Clientes.")
+        st.info("Primero crea un cliente en la sección Clientes.")
         return
     nombres = {c["id"]: c["nombre"] for c in clientes}
     if st.session_state.get("pago_cliente") not in nombres:
@@ -832,11 +1169,11 @@ def page_pagos():
             st.rerun()
 
     st.divider()
-    st.markdown("##### Historial de pagos")
+    st.markdown("##### Historial de abonos")
     pagos = q("SELECT p.id, p.fecha, p.monto, p.metodo, p.saldo_nuevo, c.nombre FROM pagos p "
               "JOIN clientes c ON c.id = p.cliente_id ORDER BY p.fecha DESC, p.id DESC LIMIT 100")
     if not pagos:
-        st.caption("Todavía no hay pagos registrados.")
+        st.caption("Todavía no hay abonos registrados.")
         return
     st.dataframe(pd.DataFrame([{
         "Recibo": recibo_num(p["id"]), "Fecha": fecha_larga(p["fecha"]), "Cliente": p["nombre"],
@@ -850,8 +1187,201 @@ def page_pagos():
         mostrar_comprobante(sel, f"h{sel}")
 
 
-def page_ajustes():
-    st.subheader("Ajustes")
+# ── Gastos ──────────────────────────────────────────────────────
+def page_gastos():
+    titulo("Gastos", "Controla lo que gasta el negocio")
+    with st.form("form_gasto", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        fecha = c1.date_input("Fecha", value=ahora().date())
+        cat = c2.selectbox("Categoría", CATEGORIAS_GASTO)
+        desc = st.text_input("Descripción")
+        c3, c4 = st.columns(2)
+        monto = c3.number_input("Monto", min_value=0.0, step=1000.0)
+        metodo = c4.selectbox("Método de pago", METODOS)
+        if st.form_submit_button("✅ Registrar gasto", type="primary"):
+            if monto <= 0:
+                st.error("Indica el monto del gasto.")
+            else:
+                ex("INSERT INTO gastos(fecha, categoria, descripcion, monto, metodo) VALUES (?,?,?,?,?)",
+                   (con_hora(fecha), cat, desc.strip(), monto, metodo))
+                flash(f"Gasto de {money(monto)} registrado.")
+                st.rerun()
+
+    st.markdown("##### Gastos del mes")
+    ini, fin = selector_mes("gst")
+    filas = q("SELECT * FROM gastos WHERE date(fecha) BETWEEN ? AND ? ORDER BY fecha DESC, id DESC",
+              (ini.isoformat(), fin.isoformat()))
+    kpi_grid([("Total gastado", money(sum(f["monto"] for f in filas)), "red"),
+              ("Registros", len(filas), "blue")])
+    if not filas:
+        st.caption("No hay gastos en este mes.")
+        return
+    por_cat = {}
+    for f in filas:
+        por_cat[f["categoria"]] = por_cat.get(f["categoria"], 0) + f["monto"]
+    st.bar_chart(pd.Series(por_cat, name="Gasto"), color="#d81b78")
+    st.dataframe(pd.DataFrame([{
+        "Fecha": fecha_corta(f["fecha"]), "Categoría": f["categoria"], "Descripción": f["descripcion"],
+        "Método": f["metodo"], "Monto": money(f["monto"])} for f in filas]), hide_index=True)
+    eliminar_ui("gastos", filas,
+                lambda f: f"{fecha_corta(f['fecha'])} · {f['categoria']} · {money(f['monto'])}", "gst")
+
+
+# ── Inventario ──────────────────────────────────────────────────
+def page_inventario():
+    titulo("Inventario", "Catálogo de productos y stock disponible")
+    with st.expander("➕ Nuevo producto"):
+        with st.form("nuevo_prod", clear_on_submit=True):
+            nombre = st.text_input("Nombre")
+            cat = st.text_input("Categoría", placeholder="Ej: Ropa, Calzado, Accesorios…")
+            c1, c2 = st.columns(2)
+            precio = c1.number_input("Precio", min_value=0.0, step=1000.0)
+            stock = c2.number_input("Stock disponible", min_value=0, step=1)
+            foto = st.file_uploader("Imagen (opcional)", type=["png", "jpg", "jpeg", "webp"])
+            if st.form_submit_button("Guardar producto", type="primary"):
+                if not nombre.strip():
+                    st.error("Escribe el nombre del producto.")
+                else:
+                    ex("INSERT INTO productos(nombre, categoria, precio, stock, imagen) VALUES (?,?,?,?,?)",
+                       (nombre.strip(), cat.strip(), precio, int(stock), procesar_imagen(foto)))
+                    flash(f"Producto «{nombre.strip()}» agregado.")
+                    st.rerun()
+
+    prods = q("SELECT * FROM productos ORDER BY nombre COLLATE NOCASE")
+    if not prods:
+        st.info("Tu inventario está vacío. Agrega tu primer producto.")
+        return
+    kpi_grid([("Productos", len(prods), "blue"),
+              ("Unidades en stock", sum(p["stock"] for p in prods), "green"),
+              ("Valor del inventario", money(sum(p["stock"] * p["precio"] for p in prods)), "amber"),
+              ("Stock bajo / agotado", sum(1 for p in prods if p["stock"] <= 2),
+               "red" if any(p["stock"] <= 2 for p in prods) else "green")])
+    cats = sorted({p["categoria"] for p in prods if p["categoria"]})
+    f1, f2 = st.columns([2, 1])
+    buscar = f1.text_input("🔎 Buscar producto")
+    cat_sel = f2.selectbox("Categoría", ["Todas"] + cats)
+    for p in prods:
+        if buscar and buscar.lower() not in p["nombre"].lower():
+            continue
+        if cat_sel != "Todas" and p["categoria"] != cat_sel:
+            continue
+        with st.container(border=True):
+            ci, cd = st.columns([1, 4])
+            if p["imagen"]:
+                ci.image(p["imagen"], width=90)
+            else:
+                ci.markdown('<div class="noimg">🛍️</div>', unsafe_allow_html=True)
+            tono = "red" if p["stock"] <= 0 else ("amber" if p["stock"] <= 2 else "green")
+            etiqueta = "Agotado" if p["stock"] <= 0 else f"Stock: {p['stock']}"
+            cd.markdown(flat(
+                f'<div class="chead"><span class="cname">{h(p["nombre"])}</span>'
+                f'<span class="badge {tono}">{etiqueta}</span></div>'
+                f'<div class="cgrid"><div><small>Precio</small><b>{h(money(p["precio"]))}</b></div>'
+                f'<div><small>Categoría</small><b>{h(p["categoria"] or "—")}</b></div></div>'),
+                unsafe_allow_html=True)
+            with st.expander("✏️ Editar"):
+                with st.form(f"edit_prod_{p['id']}"):
+                    n = st.text_input("Nombre", p["nombre"])
+                    cg = st.text_input("Categoría", p["categoria"] or "")
+                    e1, e2 = st.columns(2)
+                    pr = e1.number_input("Precio", min_value=0.0, step=1000.0, value=float(p["precio"]))
+                    sk = e2.number_input("Stock", min_value=0, step=1, value=int(p["stock"]))
+                    nueva = st.file_uploader("Cambiar imagen", type=["png", "jpg", "jpeg", "webp"],
+                                             key=f"img_{p['id']}")
+                    conf = st.checkbox("Confirmo eliminar este producto")
+                    g, e = st.columns(2)
+                    guardar = g.form_submit_button("Guardar", type="primary")
+                    borrar = e.form_submit_button("Eliminar")
+                    if guardar:
+                        if not n.strip():
+                            st.error("El nombre no puede quedar vacío.")
+                        else:
+                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, "
+                               "imagen=COALESCE(?, imagen) WHERE id=?",
+                               (n.strip(), cg.strip(), pr, int(sk), procesar_imagen(nueva), p["id"]))
+                            flash("Producto actualizado.")
+                            st.rerun()
+                    if borrar:
+                        if conf:
+                            ex("DELETE FROM productos WHERE id=?", (p["id"],))
+                            flash("Producto eliminado.")
+                            st.rerun()
+                        else:
+                            st.warning("Marca la casilla de confirmación para eliminar.")
+
+
+# ── Reportes ────────────────────────────────────────────────────
+def page_reportes():
+    titulo("Finanzas y Reportes", "Ventas, compras, gastos y resultado del negocio")
+    ini, fin = selector_mes("rep")
+    ventas, compras, gastos = ventas_rango(ini, fin), compras_rango(ini, fin), gastos_rango(ini, fin)
+    cobrado = abonos_rango(ini, fin) + _suma("SELECT SUM(total) FROM ventas_contado "
+                                             "WHERE date(fecha) BETWEEN ? AND ?", ini, fin)
+    resultado = ventas - compras - gastos
+    por_cobrar = float(q1("SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
+                          "FROM movimientos_credito")[0])
+    kpi_grid([
+        ("Ventas del mes", money(ventas), "blue"),
+        ("Cobrado (contado + abonos)", money(cobrado), "green"),
+        ("Compras", money(compras), "amber"),
+        ("Gastos", money(gastos), "red"),
+        ("Resultado (ventas − compras − gastos)", money(resultado), "green" if resultado >= 0 else "red"),
+        ("Total por cobrar", money(por_cobrar), "amber"),
+    ])
+
+    st.markdown("##### Últimos 6 meses")
+    hoy = ahora().date()
+    serie = []
+    for k in range(5, -1, -1):
+        d = mes_atras(hoy, k)
+        a, b = mes_rango(d)
+        serie.append({"Mes": f"{d.year}-{d.month:02d}", "Ventas": ventas_rango(a, b),
+                      "Compras": compras_rango(a, b), "Gastos": gastos_rango(a, b)})
+    st.bar_chart(pd.DataFrame(serie).set_index("Mes"), color=["#d81b78", "#d4a24c", "#6b7280"])
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("##### Productos más vendidos")
+        top = q("SELECT i.nombre, SUM(i.cantidad) AS cant, SUM(i.cantidad * i.precio) AS total "
+                "FROM pedido_items i JOIN pedidos p ON p.id = i.pedido_id "
+                "WHERE p.estado='Entregado' AND date(p.fecha_entrega) BETWEEN ? AND ? "
+                "GROUP BY i.nombre ORDER BY total DESC LIMIT 10", (ini.isoformat(), fin.isoformat()))
+        if top:
+            st.dataframe(pd.DataFrame([{"Producto": t["nombre"], "Unidades": t["cant"],
+                                        "Total": money(t["total"])} for t in top]), hide_index=True)
+        else:
+            st.caption("Sin pedidos entregados en este mes.")
+    with c2:
+        st.markdown("##### Clientes con mayor saldo")
+        rs = [r for r in resumen_clientes(*quincena(hoy)[:2]) if r["saldo"] > 0.005]
+        rs.sort(key=lambda r: r["saldo"], reverse=True)
+        if rs:
+            st.dataframe(pd.DataFrame([{"Cliente": r["nombre"], "Saldo": money(r["saldo"])}
+                                       for r in rs[:10]]), hide_index=True)
+        else:
+            st.caption("Nadie tiene saldo pendiente.")
+
+    st.markdown("##### Exportar datos del mes (CSV)")
+    p = (ini.isoformat(), fin.isoformat())
+    exportes = {
+        "Movimientos de crédito": ("SELECT m.fecha, c.nombre AS cliente, m.tipo, m.monto, m.descripcion "
+                                   "FROM movimientos_credito m JOIN clientes c ON c.id=m.cliente_id "
+                                   "WHERE date(m.fecha) BETWEEN ? AND ? ORDER BY m.fecha"),
+        "Ventas de contado": "SELECT fecha, total, metodo, detalle FROM ventas_contado WHERE date(fecha) BETWEEN ? AND ?",
+        "Compras": "SELECT fecha, proveedor, descripcion, monto, metodo FROM compras WHERE date(fecha) BETWEEN ? AND ?",
+        "Gastos": "SELECT fecha, categoria, descripcion, monto, metodo FROM gastos WHERE date(fecha) BETWEEN ? AND ?",
+    }
+    cols = st.columns(len(exportes))
+    for col, (nombre, sql) in zip(cols, exportes.items()):
+        df = pd.DataFrame([dict(r) for r in q(sql, p)])
+        col.download_button(f"⬇️ {nombre}", df.to_csv(index=False).encode("utf-8-sig"),
+                            f"{nombre.lower().replace(' ', '_')}_{ini:%Y_%m}.csv", "text/csv",
+                            key=f"exp_{nombre}")
+
+
+# ── Configuración ───────────────────────────────────────────────
+def page_config():
+    titulo("Configuración", "Datos del negocio, seguridad y respaldo")
     with st.form("ajustes"):
         nombre = st.text_input("Nombre del negocio (sale en los comprobantes)", CFG["nombre_negocio"])
         c1, c2 = st.columns(2)
@@ -859,7 +1389,8 @@ def page_ajustes():
         pais = c2.text_input("Código de país para WhatsApp", CFG["pais_telefono"])
         zona = st.text_input("Zona horaria (IANA)", CFG["zona_horaria"],
                              help="Define cuándo cambia el día y la quincena. Ej: America/Costa_Rica")
-        if st.form_submit_button("Guardar ajustes", type="primary"):
+        pin = st.text_input("PIN de acceso (déjalo vacío para no usar PIN)", CFG["pin"], type="password")
+        if st.form_submit_button("Guardar configuración", type="primary"):
             try:
                 from zoneinfo import ZoneInfo
                 ZoneInfo(zona.strip())
@@ -869,71 +1400,194 @@ def page_ajustes():
                 save_cfg({"nombre_negocio": nombre.strip() or DEFAULTS["nombre_negocio"],
                           "moneda": moneda.strip() or DEFAULTS["moneda"],
                           "pais_telefono": re.sub(r"\D", "", pais) or DEFAULTS["pais_telefono"],
-                          "zona_horaria": zona.strip()})
-                flash("Ajustes guardados.")
+                          "zona_horaria": zona.strip(), "pin": pin.strip()})
+                flash("Configuración guardada.")
                 st.rerun()
     st.markdown("##### Respaldo")
-    st.caption("Descarga una copia de toda tu información (clientes, créditos, pagos y productos).")
+    st.caption("Descarga una copia de toda tu información (clientes, créditos, pedidos, compras, gastos e inventario).")
     with open(DB_PATH, "rb") as f:
         st.download_button("⬇️ Descargar respaldo (.db)", f.read(),
                            f"respaldo_{ahora().strftime('%Y%m%d_%H%M')}.db", "application/octet-stream")
 
 
 # ═══════════════════════════════════════════════════════════════
-# Estilos y arranque
+# Estilos
 # ═══════════════════════════════════════════════════════════════
 CSS = """
 <style>
-.block-container{max-width:1100px;padding-top:1.2rem;padding-bottom:4rem}
-.app-title{font-size:1.5rem;font-weight:800;margin:0 0 .4rem 0}
-.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin:.4rem 0 1rem}
-.kpi{border-radius:16px;padding:12px 16px;background:rgba(128,128,128,.09);border-left:6px solid #94a3b8}
+@import url('https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Poppins:wght@400;500;600;700&display=swap');
+:root{--m1:#d81b78;--m2:#a80f58;--ink:#3b1d24;--line:#f6bfdc;--gold:#d4a24c}
+.stApp{background:linear-gradient(180deg,#fff8fb 0%,#fdeef5 100%);color:var(--ink)}
+.stApp,.stApp p,.stApp label,.stApp input,.stApp textarea,.stApp button,.stApp li,.stApp small,
+.stApp [data-baseweb="select"] *{font-family:'Poppins',sans-serif}
+header[data-testid="stHeader"]{background:transparent}
+.block-container{max-width:1100px;padding-top:1.4rem;padding-bottom:4rem}
+
+/* ── Barra lateral ─────────────────────────────── */
+section[data-testid="stSidebar"]>div:first-child{
+  background:
+   url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 295 300'><path d='M0 300V215C80 205 205 150 295 50V300Z' fill='%23ffffff' fill-opacity='.10'/><path d='M0 215C80 205 205 150 295 50' stroke='%23e8c27a' stroke-width='3' fill='none'/></svg>") bottom/100% auto no-repeat,
+   linear-gradient(180deg,#c2185b 0%,#d81b78 55%,#e63c93 100%);
+}
+@media (min-width:992px){section[data-testid="stSidebar"]{width:295px!important;min-width:295px!important}}
+section[data-testid="stSidebar"] *{color:#fff}
+section[data-testid="stSidebar"] .stButton>button{
+  justify-content:flex-start;gap:14px;background:transparent;border:0;box-shadow:none;
+  font-size:1.08rem;font-weight:500;padding:.62rem 1rem;border-radius:14px}
+section[data-testid="stSidebar"] .stButton>button:hover{background:rgba(255,255,255,.14)}
+section[data-testid="stSidebar"] .stButton>button[data-testid="stBaseButton-primary"],
+section[data-testid="stSidebar"] .stButton>button[kind="primary"]{
+  background:linear-gradient(90deg,#f9a8d4,#f472b6);box-shadow:0 4px 14px rgba(0,0,0,.12)}
+section[data-testid="stSidebar"] button [data-testid="stIconMaterial"]{font-size:1.7rem!important}
+section[data-testid="stSidebar"] .stButton{margin-bottom:-.35rem}
+.logo{text-align:center;padding:.3rem 0 1rem}
+.logo .logo-bag{display:block;margin:0 auto -4px}
+.logo .script{font-family:'Great Vibes',cursive;font-size:2.9rem;line-height:1;color:#fff}
+.logo .sub{letter-spacing:.38em;color:#f5d9a8;font-size:.95rem;margin-top:2px;padding-left:.38em}
+.logo .swoosh{display:block;margin:2px auto 0}
+.logo.dark .script{color:#b0105a}.logo.dark .sub{color:#7a6a60}
+hr.sep{border:0;border-top:1.5px solid rgba(255,255,255,.55);margin:.9rem .4rem .5rem}
+
+/* ── Encabezado y tarjetas del inicio ──────────── */
+.topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.hello{font-family:'Playfair Display',serif;font-style:italic;font-weight:700;font-size:3.1rem;
+  line-height:1.05;color:#a80f58}
+.panel{font-family:'Playfair Display',serif;font-weight:600;font-size:1.55rem;color:var(--ink)}
+.swoosh{max-width:100%;height:auto}
+.topicons{display:flex;gap:14px;padding-top:.4rem}
+.circ{position:relative;width:56px;height:56px;border-radius:50%;background:#fff;display:flex;
+  align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(216,27,120,.18)}
+.circ.pink{background:#f9c6df}
+.dot{position:absolute;top:5px;right:6px;width:13px;height:13px;border-radius:50%;background:#ef4444;
+  border:2px solid #fff}
+.kgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:1.3rem 0 .4rem}
+.kcard,.rcard{border:1.5px solid var(--line);box-shadow:0 6px 18px rgba(216,27,120,.12);
+  background:linear-gradient(180deg,#fff,#fff0f7)}
+.kcard{border-radius:22px;padding:14px 6px;text-align:center}
+.kcard svg,.rcard svg{color:#c2185b}
+.kl{font-size:.95rem}
+.kv{font-weight:700;font-size:1.5rem;line-height:1.3}
+.sec{display:flex;align-items:center;gap:10px;margin:1.4rem 0 .8rem;color:#c2185b;
+  border-top:1.5px solid rgba(246,191,220,.6);padding-top:1.1rem}
+.sec span{font-family:'Playfair Display',serif;font-weight:700;font-size:1.55rem;color:var(--ink)}
+.rcard{display:grid;grid-template-columns:repeat(3,1fr);border-radius:22px;padding:18px 4px;text-align:center}
+.rcard>div+div{border-left:1.5px solid #f3a8cd}
+.banner{display:flex;align-items:center;gap:6px;margin-top:1.2rem;border-radius:26px;overflow:hidden;
+  border:1.5px solid var(--line);background:linear-gradient(120deg,#fde3ef,#fff4f9 60%,#fbd0e4);
+  box-shadow:0 6px 18px rgba(216,27,120,.12)}
+.bnr-svg{flex:0 0 42%;max-width:42%;height:auto}
+.bnr-text{flex:1;text-align:center;padding:10px 14px 10px 0}
+.bnr-text .script{font-family:'Great Vibes',cursive;font-size:3.1rem;color:#b0105a;line-height:1.05}
+.bnr-text .sub{letter-spacing:.35em;color:#555;font-size:1.05rem;padding-left:.35em}
+
+/* ── Accesos rápidos (botones como tarjetas) ───── */
+.st-key-qa [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;gap:.8rem}
+.st-key-qa [data-testid="stColumn"],.st-key-qa [data-testid="column"]{min-width:0!important;
+  flex:1 1 0!important;width:auto!important}
+.st-key-qa .stButton>button{height:150px;flex-direction:column;gap:.35rem;border-radius:22px;
+  border:1.5px solid var(--line);background:linear-gradient(180deg,#fff2f8,#fbd9ea);color:#7a1043;
+  box-shadow:0 6px 16px rgba(216,27,120,.14);padding:.5rem}
+.st-key-qa .stButton>button>div{flex-direction:column;gap:.35rem}
+.st-key-qa .stButton>button[data-testid="stBaseButton-primary"],
+.st-key-qa .stButton>button[kind="primary"]{background:linear-gradient(180deg,#d81b78,#a80f58);color:#fff;border:0}
+.st-key-qa button [data-testid="stIconMaterial"]{font-size:2.7rem!important}
+.st-key-qa button p{font-size:1rem;font-weight:500;line-height:1.2;text-align:center}
+
+/* ── Páginas internas ──────────────────────────── */
+.ptitle{font-family:'Playfair Display',serif;font-weight:700;font-size:2rem;color:#a80f58;line-height:1.15}
+.psub{opacity:.7;margin:.1rem 0 1rem}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:.4rem 0 1rem}
+.kpi{border-radius:16px;padding:12px 16px;background:#fff;border:1.5px solid var(--line);
+  border-left:6px solid #94a3b8;box-shadow:0 4px 12px rgba(216,27,120,.08)}
 .kpi .l{font-size:.78rem;opacity:.72}
-.kpi .v{font-size:1.55rem;font-weight:800;line-height:1.25}
+.kpi .v{font-size:1.45rem;font-weight:700;line-height:1.25}
 .kpi.green{border-left-color:#16a34a}.kpi.green .v{color:#16a34a}
 .kpi.red{border-left-color:#dc2626}.kpi.red .v{color:#dc2626}
 .kpi.amber{border-left-color:#f59e0b}.kpi.amber .v{color:#d97706}
-.kpi.blue{border-left-color:#2563eb}.kpi.blue .v{color:#2563eb}
+.kpi.blue{border-left-color:#c2185b}.kpi.blue .v{color:#c2185b}
 .badge{display:inline-block;padding:3px 11px;border-radius:999px;font-size:.78rem;font-weight:700;white-space:nowrap}
 .badge.green{background:rgba(22,163,74,.16);color:#16a34a}
 .badge.red{background:rgba(220,38,38,.16);color:#dc2626}
 .badge.amber{background:rgba(245,158,11,.2);color:#d97706}
+.badge.blue{background:rgba(216,27,120,.14);color:#b0105a}
 .chead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
-.cname{font-size:1.12rem;font-weight:700}
+.cname{font-size:1.1rem;font-weight:600}
 .cgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .cgrid small{display:block;opacity:.65;font-size:.72rem}
 .cgrid b{font-size:.98rem}
-.noimg{font-size:2.6rem;text-align:center;opacity:.5}
+.noimg{font-size:2.6rem;text-align:center;opacity:.6}
+[data-testid="stVerticalBlockBorderWrapper"]{border-radius:20px;border-color:var(--line);
+  background:rgba(255,255,255,.72)}
+[data-testid="stExpander"]{border-radius:16px;border-color:var(--line);background:rgba(255,255,255,.6)}
 .stButton>button,.stDownloadButton>button,.stLinkButton>a,[data-testid="stPopover"] button{
   width:100%;border-radius:12px;font-weight:600}
+.stButton>button[data-testid="stBaseButton-primary"],.stButton>button[kind="primary"],
+[data-testid="stFormSubmitButton"]>button[kind="primary"]{
+  background:linear-gradient(135deg,#d81b78,#a80f58);border:0;color:#fff}
 @media (max-width:640px){
   .block-container{padding-left:.8rem;padding-right:.8rem}
-  .kpi-grid{grid-template-columns:1fr 1fr}
-  .kpi .v{font-size:1.2rem}
+  .hello{font-size:2.2rem}.panel{font-size:1.15rem}
+  .circ{width:44px;height:44px}
+  .kgrid{gap:8px}.kv{font-size:1.05rem}.kl{font-size:.78rem}
+  .kpi-grid{grid-template-columns:1fr 1fr}.kpi .v{font-size:1.15rem}
   .cgrid{grid-template-columns:1fr 1fr}
+  .st-key-qa .stButton>button{height:120px}
+  .st-key-qa button [data-testid="stIconMaterial"]{font-size:2rem!important}
+  .st-key-qa button p{font-size:.78rem}
+  .bnr-text .script{font-size:2rem}
 }
 </style>
 """
 
+# ═══════════════════════════════════════════════════════════════
+# Acceso y arranque
+# ═══════════════════════════════════════════════════════════════
+RUTAS = {"Inicio": page_inicio, "Clientes": page_clientes, "Pedidos": page_pedidos,
+         "Compras": page_compras, "Abonos": page_abonos, "Cobros": page_cobros,
+         "Gastos": page_gastos, "Inventario": page_inventario, "Reportes": page_reportes,
+         "Configuración": page_config}
+
+
+def pantalla_acceso():
+    st.markdown('<style>section[data-testid="stSidebar"]{display:none}</style>', unsafe_allow_html=True)
+    _, centro, _ = st.columns([1, 2, 1])
+    with centro:
+        st.markdown(logo_html(dark=True), unsafe_allow_html=True)
+        if CFG["pin"]:
+            pin = st.text_input("PIN de acceso", type="password")
+            if st.button("Entrar", type="primary"):
+                if pin == CFG["pin"]:
+                    st.session_state["auth"] = True
+                    st.rerun()
+                else:
+                    st.error("PIN incorrecto.")
+        else:
+            st.markdown("<p style='text-align:center'>Sesión cerrada.</p>", unsafe_allow_html=True)
+            if st.button("Entrar", type="primary"):
+                st.session_state["auth"] = True
+                st.rerun()
+
 
 def main():
     st.markdown(CSS, unsafe_allow_html=True)
-    st.markdown(f'<div class="app-title">🧾 {esc(CFG["nombre_negocio"])}</div>', unsafe_allow_html=True)
-    st.session_state.setdefault("nav", PAGES[0])
-    st.radio("Menú", PAGES, horizontal=True, key="nav", label_visibility="collapsed")
+    if "auth" not in st.session_state:
+        st.session_state["auth"] = not CFG["pin"]
+    if not st.session_state["auth"]:
+        return pantalla_acceso()
+
+    st.session_state.setdefault("nav", "Inicio")
+    with st.sidebar:
+        st.markdown(logo_html(), unsafe_allow_html=True)
+        for i, (nombre, icono) in enumerate(PAGES):
+            st.button(nombre, key=f"nav_{i}", icon=f":material/{icono}:", on_click=go, args=(nombre,),
+                      type="primary" if st.session_state["nav"] == nombre else "secondary")
+        st.markdown('<hr class="sep">', unsafe_allow_html=True)
+        st.button("Salir", key="nav_salir", icon=":material/logout:", on_click=salir)
 
     if "flash" in st.session_state:
         kind, msg = st.session_state.pop("flash")
         (st.success if kind == "success" else st.error)(msg)
-
-    {
-        "🏠 Cobros": page_cobros,
-        "👥 Clientes": page_clientes,
-        "📦 Productos": page_productos,
-        "🛒 Vender": page_ventas,
-        "💵 Pagos": page_pagos,
-        "⚙️ Ajustes": page_ajustes,
-    }[st.session_state["nav"]]()
+    RUTAS[st.session_state["nav"]]()
 
 
 main()

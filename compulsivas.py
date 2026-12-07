@@ -19,7 +19,10 @@ import pandas as pd
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
-st.set_page_config(page_title="Compulsivas Showroom", page_icon="🛍️", layout="wide",
+LOGO_PATH = Path(__file__).parent / "assets" / "logo.jpg"
+LOGO_CIRCULO = Path(__file__).parent / "assets" / "logo_circulo.png"
+
+st.set_page_config(page_title="Compulsivas Showroom", page_icon=str(LOGO_CIRCULO) if LOGO_CIRCULO.exists() else "🛍️", layout="wide",
                    initial_sidebar_state="expanded")
 
 DB_PATH = "negocio.db"
@@ -43,7 +46,6 @@ DEFAULTS = {
     "whatsapp_negocio": "",
     "ubicacion": "",
 }
-LOGO_PATH = Path(__file__).parent / "assets" / "logo.jpg"
 # (nombre, icono material) — mismo orden que el menú de la imagen
 PAGES = [("Inicio", "home"), ("Clientes", "group"), ("Pedidos", "assignment"),
          ("Compras", "toll"), ("Abonos", "attach_money"), ("Cobros", "sell"),
@@ -471,7 +473,8 @@ def datos_recibo(pid):
 
 
 def comprobante_png(p):
-    W, H, PAD = 800, 1080, 60
+    W, H, PAD = 800, 1190, 60
+    DY = 110  # desplazamiento por el logo del encabezado
     MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
     OSCURO, GRIS, CLARO = (59, 29, 36), (107, 114, 128), (253, 231, 241)
     ORO = (232, 194, 122)
@@ -479,35 +482,41 @@ def comprobante_png(p):
     img = Image.new("RGB", (W, H), (251, 226, 239))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((30, 30, W - 30, H - 30), radius=28, fill="white")
-    d.rounded_rectangle((30, 30, W - 30, 240), radius=28, fill=MAGENTA)
-    d.rectangle((30, 140, W - 30, 240), fill=MAGENTA)
-    d.line((PAD + 150, 232, W - PAD - 150, 232), fill=ORO, width=4)
+    d.rounded_rectangle((30, 30, W - 30, 240 + DY), radius=28, fill=MAGENTA)
+    d.rectangle((30, 140, W - 30, 240 + DY), fill=MAGENTA)
+    d.line((PAD + 150, 232 + DY, W - PAD - 150, 232 + DY), fill=ORO, width=4)
+    try:
+        lg = Image.open(LOGO_CIRCULO).convert("RGBA").resize((130, 130), Image.LANCZOS)
+        d.ellipse((W / 2 - 69, 45, W / 2 + 69, 183), fill="white")
+        img.paste(lg, (int(W / 2 - 65), 49), lg)
+    except OSError:
+        pass
 
-    d.text((W / 2, 95), CFG["nombre_negocio"][:30], font=font(42, True), fill="white", anchor="mm")
-    d.text((W / 2, 155), "COMPROBANTE DE PAGO", font=font(24), fill=CLARO, anchor="mm")
-    d.text((W / 2, 200), f"Recibo N° {recibo_num(p['id'])}", font=font(28, True), fill=ORO, anchor="mm")
+    d.text((W / 2, 95 + DY), CFG["nombre_negocio"][:30], font=font(42, True), fill="white", anchor="mm")
+    d.text((W / 2, 155 + DY), "COMPROBANTE DE PAGO", font=font(24), fill=CLARO, anchor="mm")
+    d.text((W / 2, 200 + DY), f"Recibo N° {recibo_num(p['id'])}", font=font(28, True), fill=ORO, anchor="mm")
 
-    d.text((W / 2, 300), "MONTO ABONADO", font=font(22), fill=GRIS, anchor="mm")
-    d.text((W / 2, 370), money(p["monto"]), font=font(76, True), fill=VERDE, anchor="mm")
+    d.text((W / 2, 300 + DY), "MONTO ABONADO", font=font(22), fill=GRIS, anchor="mm")
+    d.text((W / 2, 370 + DY), money(p["monto"]), font=font(76, True), fill=VERDE, anchor="mm")
 
     def fila(y, etiqueta, valor, color=OSCURO):
         d.text((PAD + 20, y), etiqueta, font=font(26), fill=GRIS, anchor="lm")
         d.text((W - PAD - 20, y), valor, font=font(28, True), fill=color, anchor="rm")
         d.line((PAD, y + 36, W - PAD, y + 36), fill=(243, 214, 228), width=2)
 
-    fila(480, "Fecha y hora", fecha_larga(p["fecha"]))
-    fila(555, "Cliente", p["cliente"][:26])
-    fila(630, "Método de pago", p["metodo"])
-    fila(705, "Saldo anterior", money(p["saldo_anterior"]))
-    fila(780, "Monto abonado", money(p["monto"]), VERDE)
+    fila(480 + DY, "Fecha y hora", fecha_larga(p["fecha"]))
+    fila(555 + DY, "Cliente", p["cliente"][:26])
+    fila(630 + DY, "Método de pago", p["metodo"])
+    fila(705 + DY, "Saldo anterior", money(p["saldo_anterior"]))
+    fila(780 + DY, "Monto abonado", money(p["monto"]), VERDE)
 
-    d.rounded_rectangle((PAD, 850, W - PAD, 960), radius=20, fill=CLARO)
-    d.text((W / 2, 885), "NUEVO SALDO RESTANTE", font=font(22), fill=GRIS, anchor="mm")
+    d.rounded_rectangle((PAD, 850 + DY, W - PAD, 960 + DY), radius=20, fill=CLARO)
+    d.text((W / 2, 885 + DY), "NUEVO SALDO RESTANTE", font=font(22), fill=GRIS, anchor="mm")
     if p["saldo_nuevo"] <= 0.005:
-        d.text((W / 2, 931), "¡Cuenta al día!", font=font(44, True), fill=VERDE, anchor="mm")
+        d.text((W / 2, 931 + DY), "¡Cuenta al día!", font=font(44, True), fill=VERDE, anchor="mm")
     else:
-        d.text((W / 2, 931), money(p["saldo_nuevo"]), font=font(44, True), fill=ROJO, anchor="mm")
-    d.text((W / 2, 1010), "¡Gracias por su pago!", font=font(24), fill=GRIS, anchor="mm")
+        d.text((W / 2, 931 + DY), money(p["saldo_nuevo"]), font=font(44, True), fill=ROJO, anchor="mm")
+    d.text((W / 2, 1010 + DY), "¡Gracias por su pago!", font=font(24), fill=GRIS, anchor="mm")
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
@@ -613,20 +622,9 @@ def logo_html(dark=False):
 
 
 def banner_html():
-    return flat('''<div class="banner">
-      <svg viewBox="0 0 270 200" class="bnr-svg">
-        <path d="M10 70 L112 58 L122 192 L2 192 Z" fill="#d81b78"/>
-        <path d="M50 62C50 22 96 18 100 58" stroke="#d4a24c" stroke-width="4" fill="none"/>
-        <rect x="58" y="76" width="160" height="116" rx="4" fill="#fff" stroke="#f3d6e4" stroke-width="2"/>
-        <path d="M98 78C98 22 180 22 180 78" stroke="#d4a24c" stroke-width="5" fill="none"/>
-        <path d="M138 74C104 36 82 62 112 84z" fill="#e91e8c"/>
-        <path d="M138 74C172 36 194 62 164 84z" fill="#e91e8c"/>
-        <path d="M130 80 112 124 126 118z" fill="#c2185b"/><path d="M146 80 164 124 150 118z" fill="#c2185b"/>
-        <circle cx="138" cy="78" r="11" fill="#c2185b"/>
-        <text x="138" y="150" font-family="Great Vibes, cursive" font-size="26" fill="#b0105a"
-          text-anchor="middle">Compulsivas</text>
-        <text x="138" y="170" font-family="Poppins, sans-serif" font-size="8" letter-spacing="3"
-          fill="#6b6b6b" text-anchor="middle">SHOWROOM</text></svg>
+    logo = logo_circ_uri()
+    izq = '<img class="bnr-logo" src="' + logo + '" alt="Compulsivas Showroom">' if logo else ""
+    return flat('<div class="banner">' + izq + '''
       <div class="bnr-text"><div class="script">Compulsivas</div>
         <div class="sub">SHOWROOM</div>''' + swoosh("gb", 280, heart=False) + '</div></div>')
 
@@ -1425,6 +1423,13 @@ def logo_uri():
         return ""
 
 
+def logo_circ_uri():
+    try:
+        return "data:image/png;base64," + base64.b64encode(LOGO_CIRCULO.read_bytes()).decode()
+    except OSError:
+        return ""
+
+
 def cat_cambiar(pid, delta, maximo):
     carro = st.session_state.setdefault("cat_cart", {})
     nuevo = max(0, min(carro.get(pid, 0) + delta, maximo))
@@ -1615,6 +1620,12 @@ section[data-testid="stSidebar"] .stButton>button[kind="primary"]{
   background:linear-gradient(90deg,#f9a8d4,#f472b6);box-shadow:0 4px 14px rgba(0,0,0,.12)}
 section[data-testid="stSidebar"] button [data-testid="stIconMaterial"]{font-size:1.7rem!important}
 section[data-testid="stSidebar"] .stButton{margin-bottom:-.35rem}
+.side-logo{text-align:center;padding:.4rem 0 1rem}
+.side-logo img{width:200px;max-width:80%;border-radius:50%;box-shadow:0 6px 20px rgba(0,0,0,.28)}
+.login-logo{text-align:center;padding:1rem 0}
+.login-logo img{width:260px;max-width:80%;border-radius:50%;box-shadow:0 8px 24px rgba(216,27,120,.25)}
+.bnr-logo{flex:0 0 36%;max-width:36%;height:auto;border-radius:50%;margin:10px 0 10px 14px;
+  box-shadow:0 6px 18px rgba(216,27,120,.25)}
 .logo{text-align:center;padding:.3rem 0 1rem}
 .logo .logo-bag{display:block;margin:0 auto -4px}
 .logo .script{font-family:'Great Vibes',cursive;font-size:2.9rem;line-height:1;color:#fff}
@@ -1727,8 +1738,9 @@ def pantalla_acceso():
     st.markdown('<style>section[data-testid="stSidebar"]{display:none}</style>', unsafe_allow_html=True)
     _, centro, _ = st.columns([1, 2, 1])
     with centro:
-        if logo_uri():
-            st.image(str(LOGO_PATH), use_container_width=True)
+        if logo_circ_uri():
+            st.markdown('<div class="login-logo"><img src="' + logo_circ_uri() + '" alt="logo"></div>',
+                        unsafe_allow_html=True)
         else:
             st.markdown(logo_html(dark=True), unsafe_allow_html=True)
         if CFG["pin"]:
@@ -1757,7 +1769,11 @@ def main():
 
     st.session_state.setdefault("nav", "Inicio")
     with st.sidebar:
-        st.markdown(logo_html(), unsafe_allow_html=True)
+        if logo_circ_uri():
+            st.markdown('<div class="side-logo"><img src="' + logo_circ_uri() + '" alt="Compulsivas Showroom"></div>',
+                        unsafe_allow_html=True)
+        else:
+            st.markdown(logo_html(), unsafe_allow_html=True)
         for i, (nombre, icono) in enumerate(PAGES):
             st.button(nombre, key=f"nav_{i}", icon=f":material/{icono}:", on_click=go, args=(nombre,),
                       type="primary" if st.session_state["nav"] == nombre else "secondary")

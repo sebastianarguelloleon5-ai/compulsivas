@@ -1068,10 +1068,6 @@ def page_inicio():
     </div>'''), unsafe_allow_html=True)
     st.markdown(banner_html(), unsafe_allow_html=True)
 
-    if avisos:
-        with st.expander(f"🔔 Alertas ({len(avisos)})", expanded=True):
-            for a in avisos:
-                st.write("• " + a)
 
 
 # ── Cobros ──────────────────────────────────────────────────────

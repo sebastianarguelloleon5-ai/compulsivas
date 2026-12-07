@@ -5,6 +5,7 @@ Streamlit + SQLite.   Ejecutar:  streamlit run compulsivas.py
 """
 import base64
 import calendar
+import json
 import html
 import io
 import re
@@ -17,6 +18,7 @@ from urllib.parse import quote
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image, ImageDraw, ImageFont
 
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.jpg"
@@ -42,6 +44,7 @@ DEFAULTS = {
     "zona_horaria": "America/Costa_Rica",
     "pais_telefono": "506",
     "pin": "",
+    "lema": "¡Nunca dejes de elegirte!",
     "url_publica": "",
     "whatsapp_negocio": "",
     "ubicacion": "",
@@ -448,8 +451,23 @@ def alertas():
 # ═══════════════════════════════════════════════════════════════
 
 
+FUENTES = Path(__file__).parent / "assets" / "fonts"
+
+
+@lru_cache(maxsize=16)
+def font_lema(size):
+    try:
+        return ImageFont.truetype(str(FUENTES / "Lora-Italic-Variable.ttf"), size)
+    except OSError:
+        return font(size, True)
+
+
 @lru_cache(maxsize=16)
 def font(size, bold=False):
+    try:
+        return ImageFont.truetype(str(FUENTES / ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")), size)
+    except OSError:
+        pass
     nombres = (["DejaVuSans-Bold.ttf", "arialbd.ttf", "Arial Bold.ttf", "Helvetica-Bold.ttf"] if bold
                else ["DejaVuSans.ttf", "arial.ttf", "Arial.ttf", "Helvetica.ttf"])
     for n in nombres:
@@ -463,6 +481,30 @@ def font(size, bold=False):
         return ImageFont.load_default()
 
 
+def dibujar_lema(d, W, y, color=(194, 24, 91), oro=(212, 162, 76)):
+    """Frase de la marca centrada: corazón dorado y el lema en cursiva."""
+    d.line((120, y, W / 2 - 30, y), fill=oro, width=2)
+    d.line((W / 2 + 30, y, W - 120, y), fill=oro, width=2)
+    d.text((W / 2, y), "♥", font=font(26), fill=oro, anchor="mm")
+    d.text((W / 2, y + 48), CFG["lema"][:40], font=font_lema(38), fill=color, anchor="mm")
+
+
+def dibujar_encabezado(img, d, W, DY, subtitulo, numero):
+    MAGENTA, ORO, CLARO = (194, 24, 91), (232, 194, 122), (253, 231, 241)
+    d.rounded_rectangle((30, 30, W - 30, 240 + DY), radius=28, fill=MAGENTA)
+    d.rectangle((30, 140, W - 30, 240 + DY), fill=MAGENTA)
+    d.line((210, 232 + DY, W - 210, 232 + DY), fill=ORO, width=4)
+    try:
+        lg = Image.open(LOGO_CIRCULO).convert("RGBA").resize((130, 130), Image.LANCZOS)
+        d.ellipse((W / 2 - 69, 45, W / 2 + 69, 183), fill="white")
+        img.paste(lg, (int(W / 2 - 65), 49), lg)
+    except OSError:
+        pass
+    d.text((W / 2, 95 + DY), CFG["nombre_negocio"][:30], font=font(42, True), fill="white", anchor="mm")
+    d.text((W / 2, 155 + DY), subtitulo, font=font(24), fill=CLARO, anchor="mm")
+    d.text((W / 2, 200 + DY), numero, font=font(28, True), fill=ORO, anchor="mm")
+
+
 def recibo_num(pid):
     return f"R-{pid:06d}"
 
@@ -473,7 +515,7 @@ def datos_recibo(pid):
 
 
 def comprobante_png(p):
-    W, H, PAD = 800, 1190, 60
+    W, H, PAD = 800, 1310, 60
     DY = 110  # desplazamiento por el logo del encabezado
     MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
     OSCURO, GRIS, CLARO = (59, 29, 36), (107, 114, 128), (253, 231, 241)
@@ -516,7 +558,8 @@ def comprobante_png(p):
         d.text((W / 2, 931 + DY), "¡Cuenta al día!", font=font(44, True), fill=VERDE, anchor="mm")
     else:
         d.text((W / 2, 931 + DY), money(p["saldo_nuevo"]), font=font(44, True), fill=ROJO, anchor="mm")
-    d.text((W / 2, 1010 + DY), "¡Gracias por su pago!", font=font(24), fill=GRIS, anchor="mm")
+    d.text((W / 2, 1005 + DY), "¡Gracias por su pago!", font=font(24), fill=GRIS, anchor="mm")
+    dibujar_lema(d, W, 1070 + DY)
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
@@ -539,7 +582,7 @@ def texto_recibo(p):
         f"Saldo anterior: {money(p['saldo_anterior'])}\n"
         f"*Abono recibido: {money(p['monto'])}* ({p['metodo']})\n"
         f"{estado}\n\n"
-        f"¡Gracias por su pago! 🙏"
+        f"¡Gracias por su pago! 🙏\n✨ _{CFG['lema'].strip('¡!')}_ ✨"
     )
 
 
@@ -585,7 +628,7 @@ def texto_pedido(pid):
             f"📅 {fecha_larga(ped['fecha'])}\n"
             + (f"👤 {ped['cliente']}\n" if ped["cliente"] else "")
             + f"Estado: {ped['estado']}\n\n{lineas}\n\n*Total: {money(ped['total'])}*\n{pago}{extra}\n\n"
-            f"¡Gracias por tu compra! 🛍️")
+            f"¡Gracias por tu compra! 🛍️\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
 
 
 def texto_estado_cuenta(cid):
@@ -602,7 +645,7 @@ def texto_estado_cuenta(cid):
             f"👤 {r['nombre']}\n📅 {ahora().strftime('%d/%m/%Y')}\n\n"
             f"*Saldo pendiente: {money(r['saldo'])}*\n{pie}\n"
             + (f"\nÚltimos movimientos:\n{lineas}\n" if lineas else "")
-            + "\n¡Gracias por tu confianza! 🙏")
+            + f"\n¡Gracias por tu confianza! 🙏\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
 
 
 def comprobante_pedido_png(pid):
@@ -610,7 +653,7 @@ def comprobante_pedido_png(pid):
     W, PAD, DY = 800, 60, 110
     filas_base = 3 + (1 if ped["cliente"] else 0)
     H = (290 + DY) + 66 * filas_base + 56 + 62 * len(items) + 126 \
-        + (110 if ped["forma_pago"] == "Crédito" else 0) + 110
+        + (110 if ped["forma_pago"] == "Crédito" else 0) + 230
     MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
     OSCURO, GRIS, CLARO, ORO = (59, 29, 36), (107, 114, 128), (253, 231, 241), (232, 194, 122)
     img = Image.new("RGB", (W, H), (251, 226, 239))
@@ -661,7 +704,8 @@ def comprobante_pedido_png(pid):
         if ped["estado"] == "Entregado" and saldo is not None:
             d.text((W / 2, y + 62), money(saldo), font=font(40, True), fill=ROJO if saldo > 0.005 else VERDE, anchor="mm")
         y += 110
-    d.text((W / 2, H - 70), "¡Gracias por tu compra!", font=font(24), fill=GRIS, anchor="mm")
+    d.text((W / 2, H - 185), "¡Gracias por tu compra!", font=font(24), fill=GRIS, anchor="mm")
+    dibujar_lema(d, W, H - 125)
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
@@ -672,8 +716,9 @@ def mostrar_comprobante_pedido(pid, prefijo):
     if ped is None:
         st.warning("No se encontró el pedido.")
         return
-    boton_whatsapp(texto_pedido(pid), ped["telefono"], "📲 Enviar comprobante por WhatsApp")
     png = comprobante_pedido_png(pid)
+    boton_enviar_imagen(png, f"pedido_{pid}.png", texto_pedido(pid), ped["telefono"])
+    boton_whatsapp(texto_pedido(pid), ped["telefono"], "💬 Solo texto, directo al chat del cliente", primary=False)
     _, centro, _ = st.columns([1, 2, 1])
     with centro:
         st.image(png)
@@ -683,13 +728,94 @@ def mostrar_comprobante_pedido(pid, prefijo):
                        key=f"ppdf_{prefijo}")
 
 
+def estado_cuenta_png(cid):
+    ini, fin, n = quincena(ahora().date())
+    r = resumen_clientes(ini, fin, cid)[0]
+    movs = q("SELECT fecha, tipo, monto, descripcion FROM movimientos_credito WHERE cliente_id=? "
+             "ORDER BY fecha DESC, id DESC LIMIT 6", (cid,))
+    W, PAD, DY = 800, 60, 110
+    H = (290 + DY) + 66 * 3 + 150 + 60 + 58 * max(len(movs), 1) + 230
+    MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
+    OSCURO, GRIS, CLARO = (59, 29, 36), (107, 114, 128), (253, 231, 241)
+    img = Image.new("RGB", (W, H), (251, 226, 239))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((30, 30, W - 30, H - 30), radius=28, fill="white")
+    dibujar_encabezado(img, d, W, DY, "ESTADO DE CUENTA", ahora().strftime("%d/%m/%Y"))
+    y = 290 + DY
+
+    def fila(etiqueta, valor):
+        nonlocal y
+        d.text((PAD + 20, y), etiqueta, font=font(26), fill=GRIS, anchor="lm")
+        d.text((W - PAD - 20, y), valor, font=font(28, True), fill=OSCURO, anchor="rm")
+        d.line((PAD, y + 34, W - PAD, y + 34), fill=(243, 214, 228), width=2)
+        y += 66
+
+    fila("Cliente", r["nombre"][:26])
+    fila("Cuota quincenal", money(r["cuota_quincenal"]))
+    fila("Último abono", fecha_corta(r["ultimo_abono"]))
+    y += 8
+    d.rounded_rectangle((PAD, y, W - PAD, y + 120), radius=20, fill=CLARO)
+    d.text((W / 2, y + 32), "SALDO PENDIENTE", font=font(22), fill=GRIS, anchor="mm")
+    if r["saldo"] <= 0.005:
+        d.text((W / 2, y + 82), "¡Estás al día!", font=font(46, True), fill=VERDE, anchor="mm")
+    else:
+        d.text((W / 2, y + 82), money(r["saldo"]), font=font(50, True), fill=ROJO, anchor="mm")
+    y += 160
+    d.text((PAD + 20, y), "ÚLTIMOS MOVIMIENTOS", font=font(22, True), fill=MAGENTA, anchor="lm")
+    y += 48
+    if not movs:
+        d.text((PAD + 20, y), "Sin movimientos todavía", font=font(24), fill=GRIS, anchor="lm")
+        y += 58
+    for m in movs:
+        cargo = m["tipo"] == "CARGO"
+        d.text((PAD + 20, y), f"{fecha_corta(m['fecha'])[:5]}  {m['descripcion']}"[:30], font=font(21),
+               fill=OSCURO, anchor="lm")
+        d.text((W - PAD - 20, y), ("+ " if cargo else "− ") + money(m["monto"]), font=font(24, True),
+               fill=ROJO if cargo else VERDE, anchor="rm")
+        y += 58
+    d.text((W / 2, H - 185), "¡Gracias por tu confianza!", font=font(24), fill=GRIS, anchor="mm")
+    dibujar_lema(d, W, H - 125)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def boton_enviar_imagen(png, nombre_archivo, texto, telefono, etiqueta="📲 Enviar con imagen por WhatsApp"):
+    """Abre el menú de compartir del celular con la imagen y el mensaje (elige WhatsApp y el chat).
+    Si el aparato no lo permite, descarga la imagen y abre el chat del cliente con el texto."""
+    datos = {"b64": base64.b64encode(png).decode(), "name": nombre_archivo, "text": texto,
+             "wa": wa_link(telefono, texto), "label": etiqueta}
+    cuerpo = json.dumps(datos).replace("</", "<\\/")
+    components.html(f"""
+    <button id="b" style="width:100%;height:52px;border:0;border-radius:12px;font:600 16px Poppins,Arial,sans-serif;
+      color:#fff;background:linear-gradient(135deg,#d81b78,#a80f58);cursor:pointer"></button>
+    <script>
+    const D = {cuerpo};
+    const b = document.getElementById('b'); b.textContent = D.label;
+    b.onclick = async () => {{
+      const bin = atob(D.b64), arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const file = new File([arr], D.name, {{type: 'image/png'}});
+      try {{
+        if (navigator.canShare && navigator.canShare({{files: [file]}})) {{
+          await navigator.share({{files: [file], text: D.text}}); return;
+        }}
+      }} catch (e) {{ if (e && e.name === 'AbortError') return; }}
+      const a = document.createElement('a'); a.href = 'data:image/png;base64,' + D.b64; a.download = D.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      window.open(D.wa, '_blank');
+    }};
+    </script>""", height=64)
+
+
 def mostrar_comprobante(pid, prefijo):
     p = datos_recibo(pid)
     if p is None:
         st.warning("No se encontró el comprobante.")
         return
-    boton_whatsapp(texto_recibo(p), p["telefono"], "📲 Enviar comprobante por WhatsApp")
     png = comprobante_png(p)
+    boton_enviar_imagen(png, f"{recibo_num(pid)}.png", texto_recibo(p), p["telefono"])
+    boton_whatsapp(texto_recibo(p), p["telefono"], "💬 Solo texto, directo al chat del cliente", primary=False)
     _, centro, _ = st.columns([1, 2, 1])
     with centro:
         st.image(png)
@@ -754,7 +880,8 @@ def banner_html():
     izq = '<img class="bnr-logo" src="' + logo + '" alt="Compulsivas Showroom">' if logo else ""
     return flat('<div class="banner">' + izq + '''
       <div class="bnr-text"><div class="script">Compulsivas</div>
-        <div class="sub">SHOWROOM</div>''' + swoosh("gb", 280, heart=False) + '</div></div>')
+        <div class="sub">SHOWROOM</div>''' + swoosh("gb", 280, heart=False)
+                + '<div class="bnr-lema">' + h(CFG["lema"]) + '</div></div></div>')
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -974,7 +1101,14 @@ def page_cuenta(cid):
         ("Total abonado", money(tot["abonos"]), "green"),
     ])
 
-    boton_whatsapp(texto_estado_cuenta(cid), r["telefono"], "📲 Enviar estado de cuenta por WhatsApp")
+    png_ec = estado_cuenta_png(cid)
+    boton_enviar_imagen(png_ec, f"estado_cuenta_{cid}.png", texto_estado_cuenta(cid), r["telefono"],
+                        "📲 Enviar estado de cuenta con imagen")
+    boton_whatsapp(texto_estado_cuenta(cid), r["telefono"], "💬 Solo texto, directo al chat del cliente",
+                   primary=False)
+    with st.expander("🧾 Ver imagen del estado de cuenta"):
+        st.image(png_ec)
+        st.download_button("⬇️ Descargar PNG", png_ec, f"estado_cuenta_{cid}.png", "image/png", key="ec_png")
     a, b = st.columns(2)
     a.button("💵 Registrar abono", on_click=ir_a_pago, args=(cid,), key="cu_ab")
     b.button("🛍️ Nuevo pedido a crédito", on_click=ir_a_pedido, args=(cid,), key="cu_vt")
@@ -1593,6 +1727,7 @@ def page_catalogo():
     .cat-head p{opacity:.75;margin:0 0 .8rem}
     .cat-sec{font-family:'Playfair Display',serif;font-weight:700;font-size:1.35rem;color:#a80f58;
       margin:1.2rem 0 .4rem;border-bottom:1.5px solid #f6bfdc;padding-bottom:.2rem}
+    .cat-lema{text-align:center;font-family:'Great Vibes',cursive;font-size:2rem;color:#b0105a;margin:2rem 0 1rem}
     .cat-name{font-weight:600;line-height:1.25;min-height:2.5em}
     .cat-price{font-weight:700;color:#c2185b;font-size:1.1rem}
     .cat-out{color:#dc2626;font-weight:600}
@@ -1689,6 +1824,8 @@ def page_catalogo():
                                   key=f"add_{p['id']}", on_click=cat_cambiar,
                                   args=(p["id"], 1, int(p["stock"])), disabled=en >= p["stock"])
 
+    st.markdown('<div class="cat-lema">' + h(CFG["lema"]) + '</div>', unsafe_allow_html=True)
+
 
 # ── Configuración ───────────────────────────────────────────────
 def page_config():
@@ -1700,6 +1837,7 @@ def page_config():
         pais = c2.text_input("Código de país para WhatsApp", CFG["pais_telefono"])
         zona = st.text_input("Zona horaria (IANA)", CFG["zona_horaria"],
                              help="Define cuándo cambia el día y la quincena. Ej: America/Costa_Rica")
+        lema = st.text_input("Frase de la marca (sale en comprobantes y catálogo)", CFG["lema"])
         st.markdown("**Catálogo para clientes**")
         url_pub = st.text_input("Dirección pública de la app", CFG["url_publica"],
                                 placeholder="https://compulsivas.streamlit.app",
@@ -1721,7 +1859,8 @@ def page_config():
                           "pais_telefono": re.sub(r"\D", "", pais) or DEFAULTS["pais_telefono"],
                           "zona_horaria": zona.strip(), "pin": pin.strip(),
                           "url_publica": url_pub.strip().rstrip("/"),
-                          "whatsapp_negocio": wa_neg.strip(), "ubicacion": ubic.strip()})
+                          "whatsapp_negocio": wa_neg.strip(), "ubicacion": ubic.strip(),
+                          "lema": lema.strip() or DEFAULTS["lema"]})
                 flash("Configuración guardada.")
                 st.rerun()
     st.markdown("##### Enlace del catálogo")
@@ -1807,6 +1946,7 @@ hr.sep{border:0;border-top:1.5px solid rgba(255,255,255,.55);margin:.9rem .4rem 
 .bnr-svg{flex:0 0 42%;max-width:42%;height:auto}
 .bnr-text{flex:1;text-align:center;padding:10px 14px 10px 0}
 .bnr-text .script{font-family:'Great Vibes',cursive;font-size:3.1rem;color:#b0105a;line-height:1.05}
+.bnr-lema{font-family:'Great Vibes',cursive;font-size:1.6rem;color:#b0105a;margin-top:2px}
 .bnr-text .sub{letter-spacing:.35em;color:#555;font-size:1.05rem;padding-left:.35em}
 
 /* ── Accesos rápidos (botones como tarjetas) ───── */

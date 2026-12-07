@@ -1184,12 +1184,18 @@ def page_cuenta(cid):
         ("Total abonado", money(tot["abonos"]), "green"),
     ])
 
+    with st.container(border=True):
+        st.markdown("**🔑 Código de acceso del cliente**")
+        st.markdown(f"## `{fmt_codigo(codigo_cliente(cid))}`")
+        st.caption("El cliente lo escribe en «Cliente de crédito» para entrar a su cuenta. "
+                   "Más abajo, en «Código y enlaces», puedes enviárselo por WhatsApp.")
+
     png_ec = estado_cuenta_png(cid)
     boton_enviar_imagen(png_ec, f"estado_cuenta_{cid}.png", texto_estado_cuenta(cid), r["telefono"],
                         "📲 Enviar estado de cuenta con imagen")
     boton_whatsapp(texto_estado_cuenta(cid), r["telefono"], "💬 Solo texto, directo al chat del cliente",
                    primary=False)
-    with st.expander("🔗 Enlace personal para que el cliente vea su cuenta"):
+    with st.expander("🔗 Código y enlaces para el cliente", expanded=True):
         bloque_enlace_cliente(cid, r)
     with st.expander("🧾 Ver imagen del estado de cuenta"):
         st.image(png_ec)

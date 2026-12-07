@@ -9,6 +9,7 @@ import json
 import html
 import io
 import re
+import secrets
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime
@@ -72,7 +73,8 @@ CREATE TABLE IF NOT EXISTS clientes (
     nombre TEXT NOT NULL,
     telefono TEXT DEFAULT '',
     cuota_quincenal REAL NOT NULL DEFAULT 0,
-    creado TEXT NOT NULL
+    creado TEXT NOT NULL,
+    token TEXT
 );
 
 CREATE TABLE IF NOT EXISTS productos (
@@ -197,6 +199,10 @@ def init_db():
         for col in ("cliente_id", "pedido_id"):
             if col not in cols:
                 c.execute(f"ALTER TABLE ventas_contado ADD COLUMN {col} INTEGER")
+        ccols = {r[1] for r in c.execute("PRAGMA table_info(clientes)")}
+        if "token" not in ccols:
+            c.execute("ALTER TABLE clientes ADD COLUMN token TEXT")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cli_token ON clientes(token)")
         pcols = {r[1] for r in c.execute("PRAGMA table_info(productos)")}
         if "visible" not in pcols:
             c.execute("ALTER TABLE productos ADD COLUMN visible INTEGER NOT NULL DEFAULT 1")
@@ -594,6 +600,7 @@ def texto_recordatorio(r, n):
         f"Te recordamos que {cuota_txt}de la quincena {n} está pendiente. "
         f"Tu saldo actual es {money(r['saldo'])}. "
         f"Puedes pagar por SINPE Móvil o en efectivo. ¡Gracias por tu confianza! 🙏"
+        + linea_link(r["id"])
     )
 
 
@@ -645,7 +652,7 @@ def texto_estado_cuenta(cid):
             f"👤 {r['nombre']}\n📅 {ahora().strftime('%d/%m/%Y')}\n\n"
             f"*Saldo pendiente: {money(r['saldo'])}*\n{pie}\n"
             + (f"\nÚltimos movimientos:\n{lineas}\n" if lineas else "")
-            + f"\n¡Gracias por tu confianza! 🙏\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
+            + f"\n¡Gracias por tu confianza! 🙏\n✨ _{CFG['lema'].strip('¡!')}_ ✨" + linea_link(cid))
 
 
 def comprobante_pedido_png(pid):
@@ -1106,6 +1113,8 @@ def page_cuenta(cid):
                         "📲 Enviar estado de cuenta con imagen")
     boton_whatsapp(texto_estado_cuenta(cid), r["telefono"], "💬 Solo texto, directo al chat del cliente",
                    primary=False)
+    with st.expander("🔗 Enlace personal para que el cliente vea su cuenta"):
+        bloque_enlace_cliente(cid, r)
     with st.expander("🧾 Ver imagen del estado de cuenta"):
         st.image(png_ec)
         st.download_button("⬇️ Descargar PNG", png_ec, f"estado_cuenta_{cid}.png", "image/png", key="ec_png")
@@ -1716,8 +1725,7 @@ def cat_cambiar(pid, delta, maximo):
         carro.pop(pid, None)
 
 
-def page_catalogo():
-    st.markdown("""<style>
+CSS_PUBLICO = """<style>
     [data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],[data-testid="stToolbar"],
     [data-testid="stHeader"],footer{display:none!important}
     .block-container{max-width:760px;padding-top:.6rem}
@@ -1734,15 +1742,13 @@ def page_catalogo():
     .st-key-catgrid [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;gap:.6rem}
     .st-key-catgrid [data-testid="stColumn"],.st-key-catgrid [data-testid="column"]{min-width:0!important;
       flex:1 1 0!important;width:auto!important}
-    </style>""", unsafe_allow_html=True)
+    .pt-hello{font-family:'Playfair Display',serif;font-weight:700;font-size:1.7rem;color:#a80f58;margin:.2rem 0 .4rem}
+    </style>"""
 
-    logo = logo_uri()
-    img = '<img src="' + logo + '" alt="logo">' if logo else ""
-    st.markdown(flat(
-        f'<div class="cat-head">{img}'
-        f'<h1>{h(CFG["nombre_negocio"])}</h1>'
-        f'<p>{h(CFG["ubicacion"])}</p></div>'), unsafe_allow_html=True)
 
+def catalogo_contenido(nombre_cliente=None):
+    if nombre_cliente:
+        st.session_state.setdefault("cat_nombre", nombre_cliente)
     prods = q("SELECT id, nombre, categoria, precio, stock, imagen FROM productos WHERE visible=1")
     pmap = {p["id"]: p for p in prods}
     carro = st.session_state.setdefault("cat_cart", {})
@@ -1823,6 +1829,172 @@ def page_catalogo():
                         st.button("➕ Agregar" if not en else f"➕ Agregar otro ({en})",
                                   key=f"add_{p['id']}", on_click=cat_cambiar,
                                   args=(p["id"], 1, int(p["stock"])), disabled=en >= p["stock"])
+
+    if not nombre_cliente:
+        st.markdown('<div class="cat-lema">' + h(CFG["lema"]) + '</div>', unsafe_allow_html=True)
+
+
+def page_catalogo():
+    st.markdown(CSS_PUBLICO, unsafe_allow_html=True)
+
+    logo = logo_uri()
+    img = '<img src="' + logo + '" alt="logo">' if logo else ""
+    st.markdown(flat(
+        f'<div class="cat-head">{img}'
+        f'<h1>{h(CFG["nombre_negocio"])}</h1>'
+        f'<p>{h(CFG["ubicacion"])}</p></div>'), unsafe_allow_html=True)
+    catalogo_contenido()
+
+
+# ── Panel del cliente (enlace personal) ─────────────────────────
+def token_cliente(cid):
+    r = q1("SELECT token FROM clientes WHERE id=?", (cid,))
+    if r and r["token"]:
+        return r["token"]
+    t = secrets.token_urlsafe(9)
+    ex("UPDATE clientes SET token=? WHERE id=?", (t, cid))
+    return t
+
+
+def regenerar_token(cid):
+    ex("UPDATE clientes SET token=? WHERE id=?", (secrets.token_urlsafe(9), cid))
+    flash("Enlace nuevo generado. El anterior dejó de funcionar.")
+
+
+def link_cliente(cid):
+    base = (CFG.get("url_publica") or "").strip().rstrip("/")
+    return f"{base}/?cliente={token_cliente(cid)}" if base else ""
+
+
+def linea_link(cid):
+    link = link_cliente(cid)
+    return f"\n\n🔗 Mira tu cuenta, pedidos y recibos aquí: {link}" if link else ""
+
+
+def bloque_enlace_cliente(cid, r):
+    link = link_cliente(cid)
+    if not link:
+        st.info("Para generar el enlace personal, escribe la **Dirección pública de la app** en Configuración.")
+        return
+    st.code(link, language=None)
+    st.caption("Con este enlace el cliente ve solo su cuenta, sus pedidos y sus recibos, y puede ver el catálogo. "
+               "No puede cambiar nada.")
+    texto = (f"Hola {r['nombre']} 👋 Te saluda {CFG['nombre_negocio']}. Aquí puedes ver tu cuenta, tus pedidos "
+             f"y tus recibos, y también nuestro catálogo: {link}\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
+    boton_whatsapp(texto, r["telefono"], "📲 Enviar enlace al cliente por WhatsApp")
+    st.button("🔄 Generar enlace nuevo", key=f"regen_{cid}", on_click=regenerar_token, args=(cid,),
+              help="Úsalo si el enlace llegó a alguien que no debía. El anterior dejará de funcionar.")
+
+
+def proximo_corte(hoy):
+    if hoy.day <= 15:
+        return hoy.replace(day=16)
+    return date(hoy.year + (hoy.month == 12), hoy.month % 12 + 1, 1)
+
+
+def page_portal(token):
+    st.markdown(CSS_PUBLICO, unsafe_allow_html=True)
+    logo = logo_uri()
+    img = '<img src="' + logo + '" alt="logo">' if logo else ""
+    st.markdown(flat(f'<div class="cat-head">{img}<h1>{h(CFG["nombre_negocio"])}</h1>'
+                     f'<p>{h(CFG["ubicacion"])}</p></div>'), unsafe_allow_html=True)
+
+    cli = q1("SELECT id FROM clientes WHERE token=?", (token,)) if len(token) >= 8 else None
+    if not cli:
+        st.warning("Este enlace no es válido o ya fue renovado. Pídele uno nuevo al negocio.")
+        if CFG["whatsapp_negocio"]:
+            st.link_button("💬 Escribir al negocio", wa_link(CFG["whatsapp_negocio"],
+                           "Hola, necesito un enlace nuevo para ver mi cuenta."), type="primary")
+        return
+    cid = cli["id"]
+    hoy = ahora().date()
+    ini, fin, n = quincena(hoy)
+    r = resumen_clientes(ini, fin, cid)[0]
+    saldo, cuota = float(r["saldo"]), float(r["cuota_quincenal"])
+    primer = r["nombre"].split()[0]
+    tot = q1("SELECT COALESCE(SUM(CASE WHEN tipo='ABONO' THEN monto END),0) AS abonos "
+             "FROM movimientos_credito WHERE cliente_id=?", (cid,))
+
+    st.markdown(f'<div class="pt-hello">Hola, {h(primer)} 👋</div>', unsafe_allow_html=True)
+    kpi_grid([
+        ("Saldo pendiente", money(saldo), "red" if saldo > 0.005 else "green"),
+        ("Tu cuota quincenal", money(cuota), "blue"),
+        ("Total que has abonado", money(tot["abonos"]), "green"),
+    ])
+    corte = proximo_corte(hoy)
+    if saldo <= 0.005:
+        st.success("🎉 ¡Estás al día! No tienes saldo pendiente.")
+    elif r["abonado_q"] > 0:
+        st.success(f"✅ Ya abonaste {money(r['abonado_q'])} en esta quincena. ¡Gracias! "
+                   f"Próximo corte: {corte.day} de {MESES[corte.month - 1]}.")
+    else:
+        dias = (hoy - ini).days
+        aviso = (f"⏰ Tu abono de esta quincena está pendiente (cuota {money(min(cuota, saldo))}). "
+                 f"La quincena termina el {fin.day} de {MESES[fin.month - 1]}.")
+        (st.error if dias >= 5 else st.warning)(aviso)
+    if CFG["whatsapp_negocio"]:
+        st.link_button("💬 Escribir al negocio", wa_link(CFG["whatsapp_negocio"],
+                       f"Hola {CFG['nombre_negocio']}, soy {r['nombre']}."))
+
+    t_cuenta, t_pedidos, t_recibos, t_cat = st.tabs(["Mi cuenta", "Mis pedidos", "Mis recibos", "Catálogo"])
+
+    with t_cuenta:
+        mov = q("SELECT fecha, tipo, monto, descripcion FROM movimientos_credito "
+                "WHERE cliente_id=? ORDER BY fecha, id", (cid,))
+        if not mov:
+            st.info("Todavía no tienes movimientos.")
+        else:
+            acum, filas = 0.0, []
+            for m in mov:
+                acum += m["monto"] if m["tipo"] == "CARGO" else -m["monto"]
+                filas.append({"Fecha": fecha_corta(m["fecha"]),
+                              "Movimiento": "🔴 Compra" if m["tipo"] == "CARGO" else "🟢 Abono",
+                              "Detalle": m["descripcion"],
+                              "Monto": money(m["monto"]), "Saldo": money(acum)})
+            st.dataframe(pd.DataFrame(filas[::-1]), hide_index=True)
+        if saldo > 0.005 and CFG["whatsapp_negocio"]:
+            with st.expander("💵 Avisar que ya hice un pago"):
+                monto = st.number_input("Monto que pagaste", min_value=0.0, step=1000.0,
+                                        value=float(min(cuota, saldo)) if cuota > 0 else 0.0, key="pt_monto")
+                metodo = st.selectbox("¿Cómo pagaste?", METODOS, key="pt_metodo")
+                msg = (f"Hola {CFG['nombre_negocio']} 👋, soy {r['nombre']}. Hice un abono de {money(monto)} "
+                       f"por {metodo}. Te envío el comprobante.")
+                st.link_button("📲 Avisar por WhatsApp", wa_link(CFG["whatsapp_negocio"], msg), type="primary",
+                               disabled=monto <= 0)
+                st.caption("El negocio registra tu abono y te envía tu recibo.")
+
+    with t_pedidos:
+        peds = q("SELECT id, fecha, estado, forma_pago, total FROM pedidos WHERE cliente_id=? "
+                 "ORDER BY id DESC LIMIT 30", (cid,))
+        if not peds:
+            st.info("Aún no tienes pedidos. ¡Mira el catálogo!")
+        for pd_ in peds:
+            items = q("SELECT nombre, precio, cantidad FROM pedido_items WHERE pedido_id=? ORDER BY id", (pd_["id"],))
+            with st.container(border=True):
+                detalle = "<br>".join(f"{i['cantidad']} × {h(i['nombre'])}" for i in items)
+                st.markdown(flat(
+                    f'<div class="chead"><span class="cname">Pedido #{pd_["id"]}</span>'
+                    f'<span class="badge {TONO_ESTADO[pd_["estado"]]}">{h(pd_["estado"])}</span></div>')
+                    + f'<div style="margin-bottom:6px">{detalle}</div>'
+                    + flat(f'<div class="cgrid"><div><small>Total</small><b>{h(money(pd_["total"]))}</b></div>'
+                           f'<div><small>Pago</small><b>{h(pd_["forma_pago"])}</b></div>'
+                           f'<div><small>Fecha</small><b>{fecha_corta(pd_["fecha"])}</b></div></div>'),
+                    unsafe_allow_html=True)
+
+    with t_recibos:
+        pagos = q("SELECT id, fecha, monto, metodo, saldo_nuevo FROM pagos WHERE cliente_id=? "
+                  "ORDER BY fecha DESC, id DESC LIMIT 30", (cid,))
+        if not pagos:
+            st.info("Cuando hagas un abono, aquí aparecerá tu recibo.")
+        for pg in pagos:
+            with st.expander(f"🧾 {recibo_num(pg['id'])} · {fecha_corta(pg['fecha'])} · {money(pg['monto'])}"):
+                png = comprobante_png(datos_recibo(pg["id"]))
+                st.image(png)
+                st.download_button("⬇️ Descargar recibo", png, f"{recibo_num(pg['id'])}.png", "image/png",
+                                   key=f"pt_dl_{pg['id']}")
+
+    with t_cat:
+        catalogo_contenido(nombre_cliente=r["nombre"])
 
     st.markdown('<div class="cat-lema">' + h(CFG["lema"]) + '</div>', unsafe_allow_html=True)
 
@@ -2043,6 +2215,9 @@ def pantalla_acceso():
 
 def main():
     st.markdown(CSS, unsafe_allow_html=True)
+    token = st.query_params.get("cliente")
+    if token:
+        return page_portal(str(token))
     if st.query_params.get("catalogo"):
         return page_catalogo()
     if "auth" not in st.session_state:

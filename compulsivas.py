@@ -554,11 +554,141 @@ def texto_recordatorio(r, n):
     )
 
 
+def boton_whatsapp(texto, telefono, etiqueta="📲 Enviar por WhatsApp", primary=True):
+    """Un toque abre WhatsApp en el chat del cliente con el mensaje ya escrito."""
+    st.link_button(etiqueta, wa_link(telefono, texto), type="primary" if primary else "secondary")
+    if not (telefono or "").strip():
+        st.caption("Este cliente no tiene teléfono guardado: WhatsApp te dejará elegir el contacto.")
+
+
+def datos_pedido(pid):
+    ped = q1("SELECT p.*, c.nombre AS cliente, c.telefono FROM pedidos p "
+             "LEFT JOIN clientes c ON c.id = p.cliente_id WHERE p.id=?", (pid,))
+    items = q("SELECT nombre, precio, cantidad FROM pedido_items WHERE pedido_id=? ORDER BY id", (pid,))
+    saldo = None
+    if ped and ped["cliente_id"]:
+        saldo = float(q1("SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
+                         "FROM movimientos_credito WHERE cliente_id=?", (ped["cliente_id"],))[0])
+    return ped, items, saldo
+
+
+def texto_pedido(pid):
+    ped, items, saldo = datos_pedido(pid)
+    lineas = "\n".join(f"• {i['cantidad']} × {i['nombre']} — {money(i['precio'] * i['cantidad'])}" for i in items)
+    if ped["forma_pago"] == "Crédito":
+        pago = ("Pago: a crédito (ya sumado a tu cuenta)" if ped["estado"] == "Entregado"
+                else "Pago: a crédito (se suma a tu cuenta al entregar)")
+        extra = f"\nSaldo actual de tu cuenta: {money(saldo)}" if ped["estado"] == "Entregado" and saldo is not None else ""
+    else:
+        pago, extra = f"Pago: contado ({ped['metodo'] or 'Efectivo'})", ""
+    return (f"🧾 *Comprobante de pedido #{pid}*\n*{CFG['nombre_negocio']}*\n"
+            f"📅 {fecha_larga(ped['fecha'])}\n"
+            + (f"👤 {ped['cliente']}\n" if ped["cliente"] else "")
+            + f"Estado: {ped['estado']}\n\n{lineas}\n\n*Total: {money(ped['total'])}*\n{pago}{extra}\n\n"
+            f"¡Gracias por tu compra! 🛍️")
+
+
+def texto_estado_cuenta(cid):
+    ini, fin, n = quincena(ahora().date())
+    r = resumen_clientes(ini, fin, cid)[0]
+    movs = q("SELECT fecha, tipo, monto, descripcion FROM movimientos_credito WHERE cliente_id=? "
+             "ORDER BY fecha DESC, id DESC LIMIT 6", (cid,))
+    lineas = "\n".join(
+        f"{'🔴 Compra' if m['tipo'] == 'CARGO' else '🟢 Abono'} {fecha_corta(m['fecha'])} · "
+        f"{m['descripcion']} · {money(m['monto'])}" for m in movs)
+    pie = ("✅ ¡Estás al día!" if r["saldo"] <= 0.005 else
+           f"Tu cuota quincenal es de {money(r['cuota_quincenal'])}.")
+    return (f"📋 *Estado de cuenta*\n*{CFG['nombre_negocio']}*\n"
+            f"👤 {r['nombre']}\n📅 {ahora().strftime('%d/%m/%Y')}\n\n"
+            f"*Saldo pendiente: {money(r['saldo'])}*\n{pie}\n"
+            + (f"\nÚltimos movimientos:\n{lineas}\n" if lineas else "")
+            + "\n¡Gracias por tu confianza! 🙏")
+
+
+def comprobante_pedido_png(pid):
+    ped, items, saldo = datos_pedido(pid)
+    W, PAD, DY = 800, 60, 110
+    filas_base = 3 + (1 if ped["cliente"] else 0)
+    H = (290 + DY) + 66 * filas_base + 56 + 62 * len(items) + 126 \
+        + (110 if ped["forma_pago"] == "Crédito" else 0) + 110
+    MAGENTA, VERDE, ROJO = (194, 24, 91), (22, 163, 74), (220, 38, 38)
+    OSCURO, GRIS, CLARO, ORO = (59, 29, 36), (107, 114, 128), (253, 231, 241), (232, 194, 122)
+    img = Image.new("RGB", (W, H), (251, 226, 239))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((30, 30, W - 30, H - 30), radius=28, fill="white")
+    d.rounded_rectangle((30, 30, W - 30, 240 + DY), radius=28, fill=MAGENTA)
+    d.rectangle((30, 140, W - 30, 240 + DY), fill=MAGENTA)
+    d.line((PAD + 150, 232 + DY, W - PAD - 150, 232 + DY), fill=ORO, width=4)
+    try:
+        lg = Image.open(LOGO_CIRCULO).convert("RGBA").resize((130, 130), Image.LANCZOS)
+        d.ellipse((W / 2 - 69, 45, W / 2 + 69, 183), fill="white")
+        img.paste(lg, (int(W / 2 - 65), 49), lg)
+    except OSError:
+        pass
+    d.text((W / 2, 95 + DY), CFG["nombre_negocio"][:30], font=font(42, True), fill="white", anchor="mm")
+    d.text((W / 2, 155 + DY), "COMPROBANTE DE PEDIDO", font=font(24), fill=CLARO, anchor="mm")
+    d.text((W / 2, 200 + DY), f"Pedido N° {pid}", font=font(28, True), fill=ORO, anchor="mm")
+
+    y = 290 + DY
+
+    def fila(etiqueta, valor, color=OSCURO, grande=False):
+        nonlocal y
+        d.text((PAD + 20, y), etiqueta, font=font(26), fill=GRIS, anchor="lm")
+        d.text((W - PAD - 20, y), valor, font=font(30 if grande else 28, True), fill=color, anchor="rm")
+        d.line((PAD, y + 34, W - PAD, y + 34), fill=(243, 214, 228), width=2)
+        y += 66
+
+    fila("Fecha y hora", fecha_larga(ped["fecha"]))
+    if ped["cliente"]:
+        fila("Cliente", ped["cliente"][:26])
+    fila("Estado", ped["estado"])
+    fila("Pago", "Crédito" if ped["forma_pago"] == "Crédito" else f"Contado · {ped['metodo'] or 'Efectivo'}")
+    y += 10
+    d.text((PAD + 20, y), "ARTÍCULOS", font=font(22, True), fill=MAGENTA, anchor="lm")
+    y += 46
+    for it in items:
+        d.text((PAD + 20, y), f"{it['cantidad']} × {it['nombre']}"[:30], font=font(26), fill=OSCURO, anchor="lm")
+        d.text((W - PAD - 20, y), money(it["precio"] * it["cantidad"]), font=font(26, True), fill=OSCURO, anchor="rm")
+        y += 62
+    y += 6
+    d.rounded_rectangle((PAD, y, W - PAD, y + 100), radius=20, fill=CLARO)
+    d.text((W / 2, y + 30), "TOTAL DEL PEDIDO", font=font(22), fill=GRIS, anchor="mm")
+    d.text((W / 2, y + 71), money(ped["total"]), font=font(44, True), fill=VERDE, anchor="mm")
+    y += 120
+    if ped["forma_pago"] == "Crédito":
+        d.text((W / 2, y + 12), "SALDO ACTUAL DE TU CUENTA" if ped["estado"] == "Entregado"
+               else "SE SUMA A TU CUENTA AL ENTREGAR", font=font(22), fill=GRIS, anchor="mm")
+        if ped["estado"] == "Entregado" and saldo is not None:
+            d.text((W / 2, y + 62), money(saldo), font=font(40, True), fill=ROJO if saldo > 0.005 else VERDE, anchor="mm")
+        y += 110
+    d.text((W / 2, H - 70), "¡Gracias por tu compra!", font=font(24), fill=GRIS, anchor="mm")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def mostrar_comprobante_pedido(pid, prefijo):
+    ped, _, _ = datos_pedido(pid)
+    if ped is None:
+        st.warning("No se encontró el pedido.")
+        return
+    boton_whatsapp(texto_pedido(pid), ped["telefono"], "📲 Enviar comprobante por WhatsApp")
+    png = comprobante_pedido_png(pid)
+    _, centro, _ = st.columns([1, 2, 1])
+    with centro:
+        st.image(png)
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇️ Descargar PNG", png, f"pedido_{pid}.png", "image/png", key=f"ppng_{prefijo}")
+    c2.download_button("📄 Descargar PDF", png_a_pdf(png), f"pedido_{pid}.pdf", "application/pdf",
+                       key=f"ppdf_{prefijo}")
+
+
 def mostrar_comprobante(pid, prefijo):
     p = datos_recibo(pid)
     if p is None:
         st.warning("No se encontró el comprobante.")
         return
+    boton_whatsapp(texto_recibo(p), p["telefono"], "📲 Enviar comprobante por WhatsApp")
     png = comprobante_png(p)
     _, centro, _ = st.columns([1, 2, 1])
     with centro:
@@ -567,10 +697,8 @@ def mostrar_comprobante(pid, prefijo):
     c1.download_button("⬇️ Descargar PNG", png, f"{recibo_num(pid)}.png", "image/png", key=f"png_{prefijo}")
     c2.download_button("📄 Descargar PDF", png_a_pdf(png), f"{recibo_num(pid)}.pdf",
                        "application/pdf", key=f"pdf_{prefijo}")
-    txt = texto_recibo(p)
-    with st.popover("📋 Copiar resumen para WhatsApp"):
-        st.code(txt, language=None, wrap_lines=True)
-        st.link_button("Abrir en WhatsApp", wa_link(p["telefono"], txt))
+    with st.expander("📋 Ver o copiar el texto del mensaje"):
+        st.code(texto_recibo(p), language=None, wrap_lines=True)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -771,10 +899,8 @@ def page_cobros():
                 b1, b2 = st.columns(2)
                 b1.button("💵 Registrar abono", key=f"ab_{r['id']}", type="primary",
                           on_click=ir_a_pago, args=(r["id"],))
-                txt = texto_recordatorio(r, n)
-                with b2.popover("📋 Copiar recordatorio WhatsApp"):
-                    st.code(txt, language=None, wrap_lines=True)
-                    st.link_button("Abrir en WhatsApp", wa_link(r["telefono"], txt))
+                b2.link_button("📲 Enviar recordatorio por WhatsApp",
+                               wa_link(r["telefono"], texto_recordatorio(r, n)))
 
     if al_dia:
         with st.expander(f"✅ Clientes que ya abonaron esta quincena ({len(al_dia)})"):
@@ -848,8 +974,9 @@ def page_cuenta(cid):
         ("Total abonado", money(tot["abonos"]), "green"),
     ])
 
+    boton_whatsapp(texto_estado_cuenta(cid), r["telefono"], "📲 Enviar estado de cuenta por WhatsApp")
     a, b = st.columns(2)
-    a.button("💵 Registrar abono", on_click=ir_a_pago, args=(cid,), type="primary", key="cu_ab")
+    a.button("💵 Registrar abono", on_click=ir_a_pago, args=(cid,), key="cu_ab")
     b.button("🛍️ Nuevo pedido a crédito", on_click=ir_a_pedido, args=(cid,), key="cu_vt")
 
     st.markdown("##### Historial de la cuenta")
@@ -984,6 +1111,7 @@ def form_nuevo_pedido():
                     except ValueError as e:
                         st.error(str(e))
                     else:
+                        st.session_state["ultimo_pedido"] = pid
                         st.session_state["ped_items"] = []
                         st.session_state["ped_open"] = False
                         for k in ("ped_nota", "ped_libre_n"):
@@ -996,8 +1124,17 @@ def page_pedidos():
     titulo("Gestor de Pedidos", "Del pedido a la entrega, con cobro de contado o a crédito")
     form_nuevo_pedido()
 
+    ult = st.session_state.get("ultimo_pedido")
+    if ult:
+        with st.container(border=True):
+            st.markdown(f"##### 🧾 Comprobante del pedido #{ult}")
+            mostrar_comprobante_pedido(ult, "nuevo")
+            if st.button("Ocultar comprobante", key="ocultar_ped"):
+                st.session_state["ultimo_pedido"] = None
+                st.rerun()
+
     filtro = st.selectbox("Mostrar", ["Activos", "Todos"] + ESTADOS, key="ped_filtro")
-    sql = ("SELECT p.*, c.nombre AS cliente, "
+    sql = ("SELECT p.*, c.nombre AS cliente, c.telefono, "
            "(SELECT GROUP_CONCAT(cantidad || ' × ' || nombre, ', ') FROM pedido_items i WHERE i.pedido_id=p.id) AS detalle "
            "FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id")
     params = ()
@@ -1022,6 +1159,11 @@ def page_pedidos():
                 f'<div><small>Fecha</small><b>{fecha_corta(p["fecha"])}</b></div></div>'
                 + (f'<div style="margin-top:6px;opacity:.7">📝 {h(p["nota"])}</div>' if p["nota"] else "")),
                 unsafe_allow_html=True)
+            if p["estado"] != "Cancelado":
+                e1, e2 = st.columns(2)
+                e1.link_button("📲 Enviar comprobante", wa_link(p["telefono"], texto_pedido(p["id"])))
+                with e2.popover("🧾 Ver comprobante"):
+                    mostrar_comprobante_pedido(p["id"], f"l{p['id']}")
             if p["estado"] in ACTIVOS:
                 c1, c2 = st.columns([2, 1])
                 nuevo = c1.selectbox("Estado", ACTIVOS, index=ACTIVOS.index(p["estado"]),
@@ -1037,6 +1179,7 @@ def page_pedidos():
                     except ValueError as e:
                         st.error(str(e))
                     else:
+                        st.session_state["ultimo_pedido"] = p["id"]
                         flash(f"Pedido #{p['id']} entregado. " + (
                             "El monto se sumó a la cuenta del cliente." if p["forma_pago"] == "Crédito"
                             else "Venta de contado registrada."))

@@ -513,16 +513,16 @@ def alertas():
     out = []
     pend = [r for r in resumen_clientes(ini, fin) if r["saldo"] > 0.005 and r["abonado_q"] <= 0]
     if pend:
-        out.append(f"{len(pend)} cliente(s) sin abonar en esta quincena (ver Cobros).")
+        out.append((f"{len(pend)} cliente(s) sin abonar en esta quincena.", "Cobros"))
     bajo = q1("SELECT COUNT(*) FROM productos WHERE stock <= 2")[0]
     if bajo:
-        out.append(f"{bajo} producto(s) con stock bajo o agotado (ver Inventario).")
+        out.append((f"{bajo} producto(s) con stock bajo o agotado.", "Inventario"))
     nuevos = q1("SELECT COUNT(*) FROM pedidos WHERE estado='Pendiente' AND nota LIKE 'Desde el catálogo%'")[0]
     if nuevos:
-        out.insert(0, f"{nuevos} pedido(s) nuevo(s) hechos por clientes desde su panel (ver Pedidos).")
+        out.insert(0, (f"{nuevos} pedido(s) nuevo(s) hechos por clientes desde su panel.", "Pedidos"))
     rec = q1("SELECT COUNT(*) FROM pedidos WHERE estado='Recibido'")[0]
     if rec:
-        out.append(f"{rec} pedido(s) recibidos listos para entregar (ver Pedidos).")
+        out.append((f"{rec} pedido(s) recibidos listos para entregar.", "Pedidos"))
     return out
 
 
@@ -1017,17 +1017,23 @@ def page_inicio():
     abonos, ventas = abonos_rango(mi, mf), ventas_rango(mi, mf)
     compras, gastos = compras_rango(mi, mf), gastos_rango(mi, mf)
     avisos = alertas()
-    punto = '<span class="dot"></span>' if avisos else ""
-
+    with st.container(key="topbar"):
+        izq, der = st.columns([1, 1])
+        izq.markdown(flat(f'''<div class="hello">¡Bienvenida!</div>
+            <div class="panel">Panel de Administración</div>{swoosh("gh", 270)}'''), unsafe_allow_html=True)
+        with der:
+            with st.container(key="topicons"):
+                with st.popover(" ", icon=":material/notifications:", help="Notificaciones"):
+                    if not avisos:
+                        st.success("Todo al día. No hay notificaciones.")
+                    for i, (texto, destino) in enumerate(avisos):
+                        st.markdown(f"🔔 {texto}")
+                        st.button(f"Ver {destino}", key=f"av_{i}", on_click=go, args=(destino,),
+                                  use_container_width=True)
+                st.markdown('<div class="circ pink"><svg viewBox="0 0 24 24" width="28" height="28" fill="#e0368f">'
+                            '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg></div>'
+                            + ('<span class="dot"></span>' if avisos else ""), unsafe_allow_html=True)
     st.markdown(flat(f'''
-    <div class="topbar">
-      <div><div class="hello">¡Bienvenida!</div>
-        <div class="panel">Panel de Administración</div>{swoosh("gh", 270)}</div>
-      <div class="topicons">
-        <div class="circ" style="color:#3b1d24">{svg("bell", 26)}{punto}</div>
-        <div class="circ pink"><svg viewBox="0 0 24 24" width="28" height="28" fill="#e0368f">
-          <circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg></div>
-      </div></div>
     <div class="kgrid">
       <div class="kcard">{svg("bag")}<div class="kl">Pedidos</div><div class="kv">{activos}</div></div>
       <div class="kcard">{svg("users")}<div class="kl">Clientes</div><div class="kv">{nclientes}</div></div>
@@ -2360,6 +2366,17 @@ hr.sep{border:0;border-top:1.5px solid rgba(255,255,255,.55);margin:.9rem .4rem 
 .panel{font-family:'Playfair Display',serif;font-weight:600;font-size:1.55rem;color:var(--ink)}
 .swoosh{max-width:100%;height:auto}
 .topicons{display:flex;gap:14px;padding-top:.4rem}
+.st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;align-items:flex-start;gap:12px}
+.st-key-topbar [data-testid="stColumn"]:first-child{flex:1 1 0!important;min-width:0!important}
+.st-key-topbar [data-testid="stColumn"]:last-child{flex:0 0 auto!important;width:auto!important;min-width:0!important}
+.st-key-topicons{flex-direction:row!important;gap:14px!important;padding-top:.4rem;position:relative;width:auto}
+.st-key-topicons [data-testid="stPopover"]{width:auto}
+.st-key-topicons [data-testid="stPopover"] button{width:56px;height:56px;min-height:56px;border-radius:50%;background:#fff;
+  border:0;box-shadow:0 6px 16px rgba(240,82,159,.14);padding:0;justify-content:center;color:#3b1d24}
+.st-key-topicons [data-testid="stPopover"] button [data-testid="stIconMaterial"]{font-size:1.9rem}
+.st-key-topicons [data-testid="stPopover"] button svg{display:none}
+.st-key-topicons .circ{position:static}
+.st-key-topicons .dot{left:40px;right:auto;top:10px;pointer-events:none;z-index:5}
 .circ{position:relative;width:56px;height:56px;border-radius:50%;background:#fff;display:flex;
   align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(240,82,159,.18)}
 .circ.pink{background:#f9c6df}
@@ -2434,6 +2451,7 @@ hr.sep{border:0;border-top:1.5px solid rgba(255,255,255,.55);margin:.9rem .4rem 
   .block-container{padding-left:.8rem;padding-right:.8rem}
   .hello{font-size:2.2rem}.panel{font-size:1.15rem}
   .circ{width:44px;height:44px}
+  .st-key-topicons [data-testid="stPopover"] button{width:44px;height:44px;min-height:44px}
   .kgrid{gap:8px}.kv{font-size:1.05rem}.kl{font-size:.78rem}
   .kpi-grid{grid-template-columns:1fr 1fr}.kpi .v{font-size:1.15rem}
   .cgrid{grid-template-columns:1fr 1fr}

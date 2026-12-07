@@ -1934,6 +1934,22 @@ def proximo_corte(hoy):
     return date(hoy.year + (hoy.month == 12), hoy.month % 12 + 1, 1)
 
 
+def tarjeta_pedido_cliente(pd_):
+    items = q("SELECT nombre, precio, cantidad FROM pedido_items WHERE pedido_id=? ORDER BY id", (pd_["id"],))
+    with st.container(border=True):
+        detalle = "<br>".join(f"{i['cantidad']} × {h(i['nombre'])}" for i in items)
+        pago = {"Contado": "Contado", "Crédito": "A crédito", "Por definir": "Por confirmar"}.get(
+            pd_["forma_pago"], pd_["forma_pago"])
+        st.markdown(
+            flat(f'<div class="chead"><span class="cname">Pedido #{pd_["id"]}</span>'
+                 f'<span class="badge {TONO_ESTADO[pd_["estado"]]}">{h(pd_["estado"])}</span></div>')
+            + f'<div style="margin-bottom:6px">{detalle}</div>'
+            + flat(f'<div class="cgrid"><div><small>Total</small><b>{h(money(pd_["total"]))}</b></div>'
+                   f'<div><small>Pago</small><b>{h(pago)}</b></div>'
+                   f'<div><small>Fecha</small><b>{fecha_corta(pd_["fecha"])}</b></div></div>'),
+            unsafe_allow_html=True)
+
+
 def page_portal(token):
     st.markdown(CSS_PUBLICO, unsafe_allow_html=True)
     logo = logo_uri()
@@ -1978,6 +1994,14 @@ def page_portal(token):
         st.link_button("💬 Escribir al negocio", wa_link(CFG["whatsapp_negocio"],
                        f"Hola {CFG['nombre_negocio']}, soy {r['nombre']}."))
 
+    en_curso = q("SELECT id, fecha, estado, forma_pago, total FROM pedidos WHERE cliente_id=? "
+                 "AND estado IN ('Pendiente','Pedido a proveedor','Recibido') ORDER BY id DESC", (cid,))
+    if en_curso:
+        st.markdown("##### 🛍️ Tus pedidos en curso")
+        for pd_ in en_curso:
+            tarjeta_pedido_cliente(pd_)
+    st.button("🔄 Actualizar", key="pt_refresh")
+
     t_cuenta, t_pedidos, t_recibos, t_cat = st.tabs(["Mi cuenta", "Mis pedidos", "Mis recibos", "Catálogo"])
 
     with t_cuenta:
@@ -2008,20 +2032,11 @@ def page_portal(token):
     with t_pedidos:
         peds = q("SELECT id, fecha, estado, forma_pago, total FROM pedidos WHERE cliente_id=? "
                  "ORDER BY id DESC LIMIT 30", (cid,))
+        st.caption("Los pedidos de contado se pagan al recibirlos; solo los pedidos a crédito suman a tu cuenta.")
         if not peds:
             st.info("Aún no tienes pedidos. ¡Mira el catálogo!")
         for pd_ in peds:
-            items = q("SELECT nombre, precio, cantidad FROM pedido_items WHERE pedido_id=? ORDER BY id", (pd_["id"],))
-            with st.container(border=True):
-                detalle = "<br>".join(f"{i['cantidad']} × {h(i['nombre'])}" for i in items)
-                st.markdown(flat(
-                    f'<div class="chead"><span class="cname">Pedido #{pd_["id"]}</span>'
-                    f'<span class="badge {TONO_ESTADO[pd_["estado"]]}">{h(pd_["estado"])}</span></div>')
-                    + f'<div style="margin-bottom:6px">{detalle}</div>'
-                    + flat(f'<div class="cgrid"><div><small>Total</small><b>{h(money(pd_["total"]))}</b></div>'
-                           f'<div><small>Pago</small><b>{h(pd_["forma_pago"])}</b></div>'
-                           f'<div><small>Fecha</small><b>{fecha_corta(pd_["fecha"])}</b></div></div>'),
-                    unsafe_allow_html=True)
+            tarjeta_pedido_cliente(pd_)
 
     with t_recibos:
         pagos = q("SELECT id, fecha, monto, metodo, saldo_nuevo FROM pagos WHERE cliente_id=? "

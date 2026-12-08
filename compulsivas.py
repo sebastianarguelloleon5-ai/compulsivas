@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS clientes (
     codigo TEXT
 );
 
+CREATE TABLE IF NOT EXISTS pedido_fotos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pedido_id INTEGER NOT NULL,
+    imagen BLOB NOT NULL,
+    fecha TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pfoto_ped ON pedido_fotos(pedido_id);
+
 CREATE TABLE IF NOT EXISTS producto_imagenes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     producto_id INTEGER NOT NULL,
@@ -102,7 +110,8 @@ CREATE TABLE IF NOT EXISTS productos (
     precio REAL NOT NULL DEFAULT 0,
     stock INTEGER NOT NULL DEFAULT 0,
     imagen BLOB,
-    visible INTEGER NOT NULL DEFAULT 1
+    visible INTEGER NOT NULL DEFAULT 1,
+    costo REAL NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS pagos (
@@ -244,6 +253,8 @@ def init_db():
             usados.add(nuevo)
             c.execute("UPDATE clientes SET codigo=? WHERE id=?", (nuevo, cid_))
         pcols = {r[1] for r in c.execute("PRAGMA table_info(productos)")}
+        if "costo" not in pcols:
+            c.execute("ALTER TABLE productos ADD COLUMN costo REAL NOT NULL DEFAULT 0")
         if "visible" not in pcols:
             c.execute("ALTER TABLE productos ADD COLUMN visible INTEGER NOT NULL DEFAULT 1")
     return True
@@ -509,14 +520,14 @@ def cancelar_pedido(pid):
         c.execute("UPDATE pedidos SET estado='Cancelado' WHERE id=?", (pid,))
 
 
-def procesar_imagen(archivo):
+def procesar_imagen(archivo, lado=500):
     if archivo is None:
         return None
     if getattr(archivo, "size", 0) > 8 * 1024 * 1024:
         raise ValueError("La imagen pesa más de 8 MB.")
     Image.MAX_IMAGE_PIXELS = 40_000_000
     img = Image.open(archivo).convert("RGB")
-    img.thumbnail((500, 500))
+    img.thumbnail((lado, lado))
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=85)
     return buf.getvalue()
@@ -550,6 +561,51 @@ def guardar_imagenes(pid, archivos):
             continue
         ex("INSERT INTO producto_imagenes(producto_id, imagen) VALUES (?,?)", (pid, data))
         actual += 1
+
+
+def fotos_pedido(pid):
+    return q("SELECT id, imagen FROM pedido_fotos WHERE pedido_id=? ORDER BY id", (pid,))
+
+
+def guardar_fotos_pedido(pid, archivos):
+    n = 0
+    for f in (archivos or []):
+        try:
+            data = procesar_imagen(f, lado=1100)
+        except Exception:
+            flash("No se pudo leer una de las fotos. Prueba de nuevo.", "error")
+            continue
+        ex("INSERT INTO pedido_fotos(pedido_id, imagen, fecha) VALUES (?,?,?)",
+           (pid, data, ahora().strftime(FMT)))
+        n += 1
+    return n
+
+
+def panel_fotos_pedido(p):
+    """Zona del administrador: tomar/subir fotos del pedido, enviarlas y quitarlas."""
+    pid = p["id"]
+    fotos = fotos_pedido(pid)
+    with st.expander(f"📸 Fotos del pedido ({len(fotos)})"):
+        st.caption("Toma fotos de lo que encargó el cliente. Él las ve en su panel, en este pedido.")
+        cam = st.camera_input("Tomar foto", key=f"cam_{pid}_{len(fotos)}")
+        subir = st.file_uploader("…o elegir de la galería", type=["png", "jpg", "jpeg", "webp"],
+                                 accept_multiple_files=True, key=f"up_{pid}_{len(fotos)}")
+        if st.button("Guardar fotos", key=f"gf_{pid}", type="primary", disabled=not (cam or subir)):
+            n = guardar_fotos_pedido(pid, ([cam] if cam else []) + list(subir or []))
+            if n:
+                flash(f"{n} foto(s) guardada(s) en el pedido #{pid}.")
+            st.rerun()
+        for f in fotos:
+            st.image(f["imagen"], use_container_width=True)
+            c1, c2 = st.columns(2)
+            with c1:
+                boton_enviar_imagen(f["imagen"], f"pedido_{pid}_foto_{f['id']}.jpg",
+                                    f"📸 Así va tu pedido #{pid} de {CFG['nombre_negocio']}"
+                                    f"\n✨ _{CFG['lema'].strip('¡!')}_ ✨",
+                                    p["telefono"], "📲 Enviar esta foto", mime="image/jpeg")
+            if c2.button("🗑️ Quitar foto", key=f"qf_{f['id']}"):
+                ex("DELETE FROM pedido_fotos WHERE id=?", (f["id"],))
+                st.rerun()
 
 
 def alertas():
@@ -756,7 +812,9 @@ def texto_pedido(pid):
             f"📅 {fecha_larga(ped['fecha'])}\n"
             + (f"👤 {ped['cliente']}\n" if ped["cliente"] else "")
             + f"Estado: {ped['estado']}\n\n{lineas}\n\n*Total: {money(ped['total'])}*\n{pago}{extra}\n\n"
-            f"¡Gracias por tu compra! 🛍️\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
+            + (f"📸 Mira las fotos de tu pedido aquí: {link_cliente(ped['cliente_id'])}\n\n"
+               if ped["cliente_id"] and fotos_pedido(pid) and link_cliente(ped["cliente_id"]) else "")
+            + f"¡Gracias por tu compra! 🛍️\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
 
 
 def texto_estado_cuenta(cid):
@@ -909,10 +967,11 @@ def estado_cuenta_png(cid):
     return buf.getvalue()
 
 
-def boton_enviar_imagen(png, nombre_archivo, texto, telefono, etiqueta="📲 Enviar con imagen por WhatsApp"):
+def boton_enviar_imagen(png, nombre_archivo, texto, telefono, etiqueta="📲 Enviar con imagen por WhatsApp",
+                        mime="image/png"):
     """Abre el menú de compartir del celular con la imagen y el mensaje (elige WhatsApp y el chat).
     Si el aparato no lo permite, descarga la imagen y abre el chat del cliente con el texto."""
-    datos = {"b64": base64.b64encode(png).decode(), "name": nombre_archivo, "text": texto,
+    datos = {"b64": base64.b64encode(png).decode(), "name": nombre_archivo, "text": texto, "mime": mime,
              "wa": wa_link(telefono, texto), "label": etiqueta}
     cuerpo = json.dumps(datos).replace("</", "<\\/")
     components.html(f"""
@@ -924,13 +983,13 @@ def boton_enviar_imagen(png, nombre_archivo, texto, telefono, etiqueta="📲 Env
     b.onclick = async () => {{
       const bin = atob(D.b64), arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      const file = new File([arr], D.name, {{type: 'image/png'}});
+      const file = new File([arr], D.name, {{type: D.mime}});
       try {{
         if (navigator.canShare && navigator.canShare({{files: [file]}})) {{
           await navigator.share({{files: [file], text: D.text}}); return;
         }}
       }} catch (e) {{ if (e && e.name === 'AbortError') return; }}
-      const a = document.createElement('a'); a.href = 'data:image/png;base64,' + D.b64; a.download = D.name;
+      const a = document.createElement('a'); a.href = 'data:' + D.mime + ';base64,' + D.b64; a.download = D.name;
       document.body.appendChild(a); a.click(); a.remove();
       window.open(D.wa, '_blank');
     }};
@@ -1470,6 +1529,7 @@ def page_pedidos():
                 e1.link_button("📲 Enviar comprobante", wa_link(p["telefono"], texto_pedido(p["id"])))
                 with e2.popover("🧾 Ver comprobante"):
                     mostrar_comprobante_pedido(p["id"], f"l{p['id']}")
+                panel_fotos_pedido(p)
             if p["estado"] in ACTIVOS and p["forma_pago"] == "Por definir":
                 st.info("Pedido hecho por el cliente desde su panel. Elige cómo se cobra para poder entregarlo.")
                 f1, f2, f3 = st.columns(3)
@@ -1713,8 +1773,9 @@ def page_inventario():
             nombre = st.text_input("Nombre")
             cat = st.text_input("Categoría", placeholder="Ej: Ropa, Calzado, Accesorios…")
             c1, c2 = st.columns(2)
-            precio = c1.number_input("Precio", min_value=0.0, step=1000.0)
+            precio = c1.number_input("Precio de venta", min_value=0.0, step=1000.0)
             stock = c2.number_input("Stock disponible", min_value=0, step=1)
+            costo = st.number_input("Precio de costo (solo lo ves tú, el cliente nunca lo ve)", min_value=0.0, step=1000.0)
             fotos = st.file_uploader(f"Imágenes (opcional, hasta {MAX_IMAGENES})", type=["png", "jpg", "jpeg", "webp"],
                                      accept_multiple_files=True)
             visible = st.checkbox("Mostrar en el catálogo para clientes", value=True)
@@ -1722,8 +1783,8 @@ def page_inventario():
                 if not nombre.strip():
                     st.error("Escribe el nombre del producto.")
                 else:
-                    nuevo_id = ex("INSERT INTO productos(nombre, categoria, precio, stock, visible) VALUES (?,?,?,?,?)",
-                                  (nombre.strip(), cat.strip(), precio, int(stock), int(visible)))
+                    nuevo_id = ex("INSERT INTO productos(nombre, categoria, precio, stock, visible, costo) VALUES (?,?,?,?,?,?)",
+                                  (nombre.strip(), cat.strip(), precio, int(stock), int(visible), costo))
                     guardar_imagenes(nuevo_id, fotos)
                     flash(f"Producto «{nombre.strip()}» agregado.")
                     st.rerun()
@@ -1761,6 +1822,8 @@ def page_inventario():
                 f'<div class="chead"><span class="cname">{h(p["nombre"])}</span>'
                 f'<span class="badge {tono}">{etiqueta}</span></div>'
                 f'<div class="cgrid"><div><small>Precio</small><b>{h(money(p["precio"]))}</b></div>'
+                f'<div><small>Costo 🔒</small><b>{h(money(p["costo"] or 0))}</b></div>'
+                f'<div><small>Ganancia</small><b>{h(money(p["precio"] - (p["costo"] or 0)))}</b></div>'
                 f'<div><small>Categoría</small><b>{h(p["categoria"] or "—")}</b></div></div>'),
                 unsafe_allow_html=True)
             with st.expander("✏️ Editar"):
@@ -1768,8 +1831,10 @@ def page_inventario():
                     n = st.text_input("Nombre", p["nombre"])
                     cg = st.text_input("Categoría", p["categoria"] or "")
                     e1, e2 = st.columns(2)
-                    pr = e1.number_input("Precio", min_value=0.0, step=1000.0, value=float(p["precio"]))
+                    pr = e1.number_input("Precio de venta", min_value=0.0, step=1000.0, value=float(p["precio"]))
                     sk = e2.number_input("Stock", min_value=0, step=1, value=int(p["stock"]))
+                    co = st.number_input("Precio de costo (privado)", min_value=0.0, step=1000.0,
+                                         value=float(p["costo"] or 0), key=f"costo_{p['id']}")
                     quitar = []
                     if imgs:
                         st.caption("Imágenes actuales (marca las que quieras quitar)")
@@ -1791,8 +1856,8 @@ def page_inventario():
                         if not n.strip():
                             st.error("El nombre no puede quedar vacío.")
                         else:
-                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, visible=? WHERE id=?",
-                               (n.strip(), cg.strip(), pr, int(sk), int(vis), p["id"]))
+                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, visible=?, costo=? WHERE id=?",
+                               (n.strip(), cg.strip(), pr, int(sk), int(vis), co, p["id"]))
                             for iid in quitar:
                                 if iid is None:
                                     ex("UPDATE productos SET imagen=NULL WHERE id=?", (p["id"],))
@@ -2263,6 +2328,7 @@ def proximo_corte(hoy):
 
 def tarjeta_pedido_cliente(pd_):
     items = q("SELECT nombre, precio, cantidad FROM pedido_items WHERE pedido_id=? ORDER BY id", (pd_["id"],))
+    fotos = fotos_pedido(pd_["id"])
     with st.container(border=True):
         detalle = "<br>".join(f"{i['cantidad']} × {h(i['nombre'])}" for i in items)
         pago = {"Contado": "Contado", "Crédito": "A crédito", "Por definir": "Por confirmar"}.get(
@@ -2275,6 +2341,12 @@ def tarjeta_pedido_cliente(pd_):
                    f'<div><small>Pago</small><b>{h(pago)}</b></div>'
                    f'<div><small>Fecha</small><b>{fecha_corta(pd_["fecha"])}</b></div></div>'),
             unsafe_allow_html=True)
+        if fotos:
+            st.caption(f"📸 Fotos de tu pedido ({len(fotos)})")
+            for i in range(0, len(fotos), 3):
+                cols = st.columns(3)
+                for col, f in zip(cols, fotos[i:i + 3]):
+                    col.image(f["imagen"], use_container_width=True)
 
 
 def page_portal(token):

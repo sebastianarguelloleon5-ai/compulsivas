@@ -1465,6 +1465,12 @@ def form_nuevo_pedido():
             kpi_grid([("Total del pedido", money(total), "blue")])
             metodo = st.selectbox("Método de pago", METODOS, key="ped_metodo") if not credito else None
             nota = st.text_input("Nota (opcional)", key="ped_nota")
+            kf = st.session_state.get("ped_foto_n", 0)
+            st.markdown("**📸 Fotos de lo que encargó (opcional)**")
+            st.caption("Tómale foto al producto o súbela de tu galería. El cliente la verá en su panel.")
+            cam = st.camera_input("Tomar foto", key=f"ped_cam_{kf}")
+            subir = st.file_uploader("…o subir foto(s) de la galería", type=["png", "jpg", "jpeg", "webp"],
+                                     accept_multiple_files=True, key=f"ped_up_{kf}")
             ya = st.checkbox("Entregar de inmediato (venta directa)", key="ped_ya")
             if st.button("✅ Guardar pedido", type="primary", key="ped_save"):
                 if credito and not cid:
@@ -1475,6 +1481,8 @@ def form_nuevo_pedido():
                     except ValueError as e:
                         st.error(str(e))
                     else:
+                        guardar_fotos_pedido(pid, ([cam] if cam else []) + list(subir or []))
+                        st.session_state["ped_foto_n"] = kf + 1
                         st.session_state["ultimo_pedido"] = pid
                         st.session_state["ped_items"] = []
                         st.session_state["ped_open"] = False

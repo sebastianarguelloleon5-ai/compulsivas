@@ -80,6 +80,13 @@ CREATE TABLE IF NOT EXISTS clientes (
     codigo TEXT
 );
 
+CREATE TABLE IF NOT EXISTS producto_imagenes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    producto_id INTEGER NOT NULL,
+    imagen BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pimg_prod ON producto_imagenes(producto_id);
+
 CREATE TABLE IF NOT EXISTS accesos_fallidos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL
@@ -505,6 +512,31 @@ def procesar_imagen(archivo):
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=85)
     return buf.getvalue()
+
+
+MAX_IMAGENES = 6
+
+
+def imagenes_producto(p):
+    """Lista de (id_extra | None, bytes): la imagen principal y las adicionales."""
+    out = []
+    if p["imagen"]:
+        out.append((None, p["imagen"]))
+    out += [(r["id"], r["imagen"]) for r in
+            q("SELECT id, imagen FROM producto_imagenes WHERE producto_id=? ORDER BY id", (p["id"],))]
+    return out
+
+
+def guardar_imagenes(pid, archivos):
+    """Agrega archivos subidos como imágenes del producto (máximo MAX_IMAGENES en total)."""
+    actual = q1("SELECT (SELECT COUNT(*) FROM producto_imagenes WHERE producto_id=?) + "
+                "(SELECT imagen IS NOT NULL FROM productos WHERE id=?) AS n", (pid, pid))["n"]
+    for f in (archivos or []):
+        if actual >= MAX_IMAGENES:
+            flash(f"Solo se guardaron {MAX_IMAGENES} imágenes por producto.", "error")
+            break
+        ex("INSERT INTO producto_imagenes(producto_id, imagen) VALUES (?,?)", (pid, procesar_imagen(f)))
+        actual += 1
 
 
 def alertas():
@@ -1670,14 +1702,16 @@ def page_inventario():
             c1, c2 = st.columns(2)
             precio = c1.number_input("Precio", min_value=0.0, step=1000.0)
             stock = c2.number_input("Stock disponible", min_value=0, step=1)
-            foto = st.file_uploader("Imagen (opcional)", type=["png", "jpg", "jpeg", "webp"])
+            fotos = st.file_uploader(f"Imágenes (opcional, hasta {MAX_IMAGENES})", type=["png", "jpg", "jpeg", "webp"],
+                                     accept_multiple_files=True)
             visible = st.checkbox("Mostrar en el catálogo para clientes", value=True)
             if st.form_submit_button("Guardar producto", type="primary"):
                 if not nombre.strip():
                     st.error("Escribe el nombre del producto.")
                 else:
-                    ex("INSERT INTO productos(nombre, categoria, precio, stock, imagen, visible) VALUES (?,?,?,?,?,?)",
-                       (nombre.strip(), cat.strip(), precio, int(stock), procesar_imagen(foto), int(visible)))
+                    nuevo_id = ex("INSERT INTO productos(nombre, categoria, precio, stock, visible) VALUES (?,?,?,?,?)",
+                                  (nombre.strip(), cat.strip(), precio, int(stock), int(visible)))
+                    guardar_imagenes(nuevo_id, fotos)
                     flash(f"Producto «{nombre.strip()}» agregado.")
                     st.rerun()
 
@@ -1701,8 +1735,11 @@ def page_inventario():
             continue
         with st.container(border=True):
             ci, cd = st.columns([1, 4])
-            if p["imagen"]:
-                ci.image(p["imagen"], width=90)
+            imgs = imagenes_producto(p)
+            if imgs:
+                ci.image(imgs[0][1], width=90)
+                if len(imgs) > 1:
+                    ci.caption(f"📷 {len(imgs)} fotos")
             else:
                 ci.markdown('<div class="noimg">🛍️</div>', unsafe_allow_html=True)
             tono = "red" if p["stock"] <= 0 else ("amber" if p["stock"] <= 2 else "green")
@@ -1720,8 +1757,17 @@ def page_inventario():
                     e1, e2 = st.columns(2)
                     pr = e1.number_input("Precio", min_value=0.0, step=1000.0, value=float(p["precio"]))
                     sk = e2.number_input("Stock", min_value=0, step=1, value=int(p["stock"]))
-                    nueva = st.file_uploader("Cambiar imagen", type=["png", "jpg", "jpeg", "webp"],
-                                             key=f"img_{p['id']}")
+                    quitar = []
+                    if imgs:
+                        st.caption("Imágenes actuales (marca las que quieras quitar)")
+                        ccols = st.columns(min(len(imgs), 3))
+                        for k, (iid, data) in enumerate(imgs):
+                            with ccols[k % len(ccols)]:
+                                st.image(data, use_container_width=True)
+                                if st.checkbox("Quitar", key=f"rm_{p['id']}_{iid or 'main'}"):
+                                    quitar.append(iid)
+                    nuevas = st.file_uploader("Agregar imágenes", type=["png", "jpg", "jpeg", "webp"],
+                                              accept_multiple_files=True, key=f"img_{p['id']}")
                     vis = st.checkbox("Mostrar en el catálogo para clientes", value=bool(p["visible"]),
                                       key=f"vis_{p['id']}")
                     conf = st.checkbox("Confirmo eliminar este producto")
@@ -1732,13 +1778,19 @@ def page_inventario():
                         if not n.strip():
                             st.error("El nombre no puede quedar vacío.")
                         else:
-                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, visible=?, "
-                               "imagen=COALESCE(?, imagen) WHERE id=?",
-                               (n.strip(), cg.strip(), pr, int(sk), int(vis), procesar_imagen(nueva), p["id"]))
+                            ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, visible=? WHERE id=?",
+                               (n.strip(), cg.strip(), pr, int(sk), int(vis), p["id"]))
+                            for iid in quitar:
+                                if iid is None:
+                                    ex("UPDATE productos SET imagen=NULL WHERE id=?", (p["id"],))
+                                else:
+                                    ex("DELETE FROM producto_imagenes WHERE id=?", (iid,))
+                            guardar_imagenes(p["id"], nuevas)
                             flash("Producto actualizado.")
                             st.rerun()
                     if borrar:
                         if conf:
+                            ex("DELETE FROM producto_imagenes WHERE producto_id=?", (p["id"],))
                             ex("DELETE FROM productos WHERE id=?", (p["id"],))
                             flash("Producto eliminado.")
                             st.rerun()
@@ -1975,8 +2027,13 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
             cols = st.columns(2)
             for col, p in zip(cols, items[i:i + 2]):
                 with col, st.container(border=True):
-                    if p["imagen"]:
-                        st.image(p["imagen"], use_container_width=True)
+                    imgs = imagenes_producto(p)
+                    if imgs:
+                        st.image(imgs[0][1], use_container_width=True)
+                        if len(imgs) > 1:
+                            with st.popover(f"📷 Ver {len(imgs)} fotos", use_container_width=True):
+                                for _, data in imgs:
+                                    st.image(data, use_container_width=True)
                     else:
                         st.markdown('<div class="noimg">🛍️</div>', unsafe_allow_html=True)
                     st.markdown(f'<div class="cat-name">{h(p["nombre"])}</div>'

@@ -1454,6 +1454,13 @@ def form_nuevo_pedido():
                                   "cant": int(cant)})
                 st.rerun()
 
+        kf = st.session_state.get("ped_foto_n", 0)
+        st.markdown("**📸 Fotos de lo que encargó (opcional)**")
+        st.caption("Tómale foto al producto o súbela de tu galería. El cliente la verá en su panel.")
+        cam = st.camera_input("Tomar foto", key=f"ped_cam_{kf}")
+        subir = st.file_uploader("…o subir foto(s) de la galería", type=["png", "jpg", "jpeg", "webp"],
+                                 accept_multiple_files=True, key=f"ped_up_{kf}")
+
         if items:
             st.markdown("**Artículos del pedido**")
             for i, it in enumerate(items):
@@ -1465,12 +1472,6 @@ def form_nuevo_pedido():
             kpi_grid([("Total del pedido", money(total), "blue")])
             metodo = st.selectbox("Método de pago", METODOS, key="ped_metodo") if not credito else None
             nota = st.text_input("Nota (opcional)", key="ped_nota")
-            kf = st.session_state.get("ped_foto_n", 0)
-            st.markdown("**📸 Fotos de lo que encargó (opcional)**")
-            st.caption("Tómale foto al producto o súbela de tu galería. El cliente la verá en su panel.")
-            cam = st.camera_input("Tomar foto", key=f"ped_cam_{kf}")
-            subir = st.file_uploader("…o subir foto(s) de la galería", type=["png", "jpg", "jpeg", "webp"],
-                                     accept_multiple_files=True, key=f"ped_up_{kf}")
             ya = st.checkbox("Entregar de inmediato (venta directa)", key="ped_ya")
             if st.button("✅ Guardar pedido", type="primary", key="ped_save"):
                 if credito and not cid:

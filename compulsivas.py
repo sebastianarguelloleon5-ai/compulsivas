@@ -4,6 +4,8 @@ Clientes · Pedidos · Compras · Abonos · Cobros · Gastos · Inventario · Re
 Streamlit + SQLite.   Ejecutar:  streamlit run compulsivas.py
 """
 import base64
+import hashlib
+import hmac
 import calendar
 import json
 import html
@@ -89,7 +91,8 @@ CREATE INDEX IF NOT EXISTS idx_pimg_prod ON producto_imagenes(producto_id);
 
 CREATE TABLE IF NOT EXISTS accesos_fallidos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts REAL NOT NULL
+    ts REAL NOT NULL,
+    tipo TEXT NOT NULL DEFAULT 'codigo'
 );
 
 CREATE TABLE IF NOT EXISTS productos (
@@ -226,6 +229,8 @@ def init_db():
         if "token" not in ccols:
             c.execute("ALTER TABLE clientes ADD COLUMN token TEXT")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cli_token ON clientes(token)")
+        if "tipo" not in {r[1] for r in c.execute("PRAGMA table_info(accesos_fallidos)")}:
+            c.execute("ALTER TABLE accesos_fallidos ADD COLUMN tipo TEXT NOT NULL DEFAULT 'codigo'")
         if "codigo" not in ccols:
             c.execute("ALTER TABLE clientes ADD COLUMN codigo TEXT")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cli_codigo ON clientes(codigo)")
@@ -507,6 +512,9 @@ def cancelar_pedido(pid):
 def procesar_imagen(archivo):
     if archivo is None:
         return None
+    if getattr(archivo, "size", 0) > 8 * 1024 * 1024:
+        raise ValueError("La imagen pesa más de 8 MB.")
+    Image.MAX_IMAGE_PIXELS = 40_000_000
     img = Image.open(archivo).convert("RGB")
     img.thumbnail((500, 500))
     buf = io.BytesIO()
@@ -535,7 +543,12 @@ def guardar_imagenes(pid, archivos):
         if actual >= MAX_IMAGENES:
             flash(f"Solo se guardaron {MAX_IMAGENES} imágenes por producto.", "error")
             break
-        ex("INSERT INTO producto_imagenes(producto_id, imagen) VALUES (?,?)", (pid, procesar_imagen(f)))
+        try:
+            data = procesar_imagen(f)
+        except Exception:
+            flash(f"No se pudo leer la imagen «{getattr(f, 'name', '')}». Prueba con otra (JPG o PNG, máx. 8 MB).", "error")
+            continue
+        ex("INSERT INTO producto_imagenes(producto_id, imagen) VALUES (?,?)", (pid, data))
         actual += 1
 
 
@@ -2093,16 +2106,38 @@ def fmt_codigo(c):
 MAX_FALLOS, VENTANA_FALLOS = 8, 15 * 60  # 8 intentos fallidos cada 15 min (para todos)
 
 
-def intentos_bloqueado():
+def intentos_bloqueado(tipo="codigo", maximo=MAX_FALLOS):
     import time
     ex("DELETE FROM accesos_fallidos WHERE ts<?", (time.time() - VENTANA_FALLOS,))
-    n = q1("SELECT COUNT(*) AS n FROM accesos_fallidos")["n"]
-    return n >= MAX_FALLOS
+    n = q1("SELECT COUNT(*) AS n FROM accesos_fallidos WHERE tipo=?", (tipo,))["n"]
+    return n >= maximo
 
 
-def registrar_fallo():
+def registrar_fallo(tipo="codigo"):
     import time
-    ex("INSERT INTO accesos_fallidos(ts) VALUES (?)", (time.time(),))
+    ex("INSERT INTO accesos_fallidos(ts, tipo) VALUES (?,?)", (time.time(), tipo))
+
+
+# ── PIN del panel (se guarda cifrado, nunca en texto plano) ─────
+def hash_pin(pin):
+    sal = secrets.token_hex(8)
+    dig = hashlib.pbkdf2_hmac("sha256", pin.encode(), sal.encode(), 200_000).hex()
+    return f"pbkdf2${sal}${dig}"
+
+
+def pin_valido(pin):
+    guardado = CFG["pin"]
+    if guardado.startswith("pbkdf2$"):
+        try:
+            _, sal, dig = guardado.split("$")
+        except ValueError:
+            return False
+        calc = hashlib.pbkdf2_hmac("sha256", pin.encode(), sal.encode(), 200_000).hex()
+        return hmac.compare_digest(calc, dig)
+    ok = hmac.compare_digest(pin.encode(), guardado.encode())
+    if ok:  # PIN antiguo en texto plano: se cifra al primer acceso correcto
+        save_cfg({"pin": hash_pin(pin)})
+    return ok
 
 
 def validar_codigo(texto):
@@ -2372,7 +2407,9 @@ def page_config():
                                placeholder="8888-8888")
         ubic = st.text_input("Ubicación (se muestra en el catálogo)", CFG["ubicacion"],
                              placeholder="La Rita de Guápiles")
-        pin = st.text_input("PIN de acceso (déjalo vacío para no usar PIN)", CFG["pin"], type="password")
+        pin = st.text_input("PIN de acceso nuevo (déjalo vacío para no cambiarlo)", type="password",
+                            help="Se guarda cifrado. Usa al menos 6 dígitos.")
+        quitar_pin = st.checkbox("Quitar el PIN (la app quedará sin protección)", value=False) if CFG["pin"] else False
         if st.form_submit_button("Guardar configuración", type="primary"):
             try:
                 from zoneinfo import ZoneInfo
@@ -2383,7 +2420,8 @@ def page_config():
                 save_cfg({"nombre_negocio": nombre.strip() or DEFAULTS["nombre_negocio"],
                           "moneda": moneda.strip() or DEFAULTS["moneda"],
                           "pais_telefono": re.sub(r"\D", "", pais) or DEFAULTS["pais_telefono"],
-                          "zona_horaria": zona.strip(), "pin": pin.strip(),
+                          "zona_horaria": zona.strip(),
+                          "pin": "" if quitar_pin else (hash_pin(pin.strip()) if pin.strip() else CFG["pin"]),
                           "url_publica": url_pub.strip().rstrip("/"),
                           "whatsapp_negocio": wa_neg.strip(), "ubicacion": ubic.strip(),
                           "lema": lema.strip() or DEFAULTS["lema"]})
@@ -2567,10 +2605,13 @@ def pantalla_acceso():
         if CFG["pin"]:
             pin = st.text_input("PIN de acceso", type="password")
             if st.button("Entrar", type="primary"):
-                if pin == CFG["pin"]:
+                if intentos_bloqueado("pin", 6):
+                    st.error("Demasiados intentos fallidos. Espera unos minutos e inténtalo de nuevo.")
+                elif pin_valido(pin):
                     st.session_state["auth"] = True
                     st.rerun()
                 else:
+                    registrar_fallo("pin")
                     st.error("PIN incorrecto.")
         else:
             st.markdown("<p style='text-align:center'>Sesión cerrada.</p>", unsafe_allow_html=True)

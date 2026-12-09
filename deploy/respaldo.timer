@@ -1,0 +1,10 @@
+[Unit]
+Description=Respaldo diario de Compulsivas (2:30 a. m. hora de Costa Rica)
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Respaldo cifrado de Compulsivas hacia GitHub
+
+[Service]
+Type=oneshot
+User=compulsivas
+Group=compulsivas
+ExecStart=/opt/compulsivas/deploy/respaldar.sh

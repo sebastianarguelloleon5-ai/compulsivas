@@ -4,6 +4,8 @@ Clientes · Pedidos · Compras · Abonos · Cobros · Gastos · Inventario · Re
 Streamlit + SQLite.   Ejecutar:  streamlit run compulsivas.py
 """
 import base64
+import os
+import subprocess
 import hashlib
 import hmac
 import calendar
@@ -30,7 +32,10 @@ LOGO_CIRCULO = Path(__file__).parent / "assets" / "logo_circulo.png"
 st.set_page_config(page_title="Compulsivas Showroom", page_icon=str(LOGO_CIRCULO) if LOGO_CIRCULO.exists() else "🛍️", layout="wide",
                    initial_sidebar_state="expanded")
 
-DB_PATH = "negocio.db"
+DB_PATH = os.environ.get("COMPULSIVAS_DB", "negocio.db")
+# Respaldos automáticos (solo existen cuando la app corre en el servidor; ver deploy/LEEME.md)
+RESPALDO_SCRIPT = os.environ.get("COMPULSIVAS_BACKUP_SCRIPT", "")
+RESPALDO_ESTADO = os.environ.get("COMPULSIVAS_BACKUP_STATUS", "")
 FMT = "%Y-%m-%d %H:%M:%S"
 METODOS = ["Efectivo", "SINPE Móvil", "Transferencia", "Tarjeta", "Otro"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
@@ -2512,9 +2517,59 @@ def page_config():
     bloque_enlace_catalogo("cfg")
     st.markdown("##### Respaldo")
     st.caption("Descarga una copia de toda tu información (clientes, créditos, pedidos, compras, gastos e inventario).")
-    with open(DB_PATH, "rb") as f:
-        st.download_button("⬇️ Descargar respaldo (.db)", f.read(),
-                           f"respaldo_{ahora().strftime('%Y%m%d_%H%M')}.db", "application/octet-stream")
+    st.download_button("⬇️ Descargar respaldo (.db)", copia_consistente_db(),
+                       f"respaldo_{ahora().strftime('%Y%m%d_%H%M')}.db", "application/octet-stream")
+    seccion_respaldos_github()
+
+
+def copia_consistente_db():
+    """Copia de la base hecha con la API de SQLite (segura aunque se esté usando)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        destino = Path(d) / "copia.db"
+        with closing(sqlite3.connect(DB_PATH)) as origen, closing(sqlite3.connect(destino)) as copia:
+            origen.backup(copia)
+        return destino.read_bytes()
+
+
+def estado_respaldo():
+    if not RESPALDO_ESTADO:
+        return None
+    try:
+        return json.loads(Path(RESPALDO_ESTADO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def seccion_respaldos_github():
+    st.markdown("##### Respaldos automáticos en GitHub")
+    if not RESPALDO_SCRIPT:
+        st.info("Esta sección se activa cuando la app corre en tu servidor de DigitalOcean. Allí se hace un "
+                "respaldo cifrado cada noche y se guarda en un repositorio privado de GitHub. "
+                "Los pasos están en `deploy/LEEME.md`.")
+        return
+    est = estado_respaldo() or {}
+    if not est:
+        st.warning("Todavía no hay ningún respaldo registrado. Pulsa «Respaldar ahora».")
+    elif est.get("ok"):
+        st.success(f"Último respaldo correcto: {est.get('fecha', '—')} · {est.get('archivo', '')} "
+                   f"({est.get('tamano', '?')})")
+    else:
+        st.error(f"El último respaldo FALLÓ ({est.get('fecha', '—')}): {est.get('mensaje', 'sin detalle')}")
+    st.caption("Se guardan cifrados en tu repositorio privado de GitHub. Sin la clave de cifrado no se pueden "
+               "abrir, así que guárdala en un lugar seguro, aparte del servidor.")
+    if st.button("🔄 Respaldar ahora", key="resp_ahora"):
+        with st.spinner("Haciendo el respaldo…"):
+            try:
+                r = subprocess.run([RESPALDO_SCRIPT], capture_output=True, text=True, timeout=300)
+                if r.returncode == 0:
+                    flash("Respaldo hecho y enviado a GitHub.")
+                else:
+                    flash("No se pudo respaldar: " + ((r.stderr or r.stdout).strip().splitlines() or ["error"])[-1],
+                          "error")
+            except Exception as e:  # noqa: BLE001
+                flash(f"No se pudo respaldar: {e}", "error")
+        st.rerun()
 
 
 # ═══════════════════════════════════════════════════════════════

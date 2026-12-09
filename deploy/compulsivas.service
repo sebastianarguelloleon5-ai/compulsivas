@@ -1,0 +1,23 @@
+[Unit]
+Description=Compulsivas Showroom (Streamlit)
+After=network.target
+
+[Service]
+User=compulsivas
+Group=compulsivas
+WorkingDirectory=/opt/compulsivas
+EnvironmentFile=/etc/compulsivas/compulsivas.env
+ExecStart=/opt/compulsivas/venv/bin/streamlit run compulsivas.py \
+  --server.port 8501 --server.address 127.0.0.1 --server.headless true \
+  --browser.gatherUsageStats false --server.maxUploadSize 10
+Restart=always
+RestartSec=3
+# endurecimiento
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/compulsivas
+
+[Install]
+WantedBy=multi-user.target

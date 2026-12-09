@@ -342,6 +342,39 @@ def flash(msg, kind="success"):
     st.session_state["flash"] = (kind, msg)
 
 
+def tel_normal(tel):
+    """Solo dígitos; quita el código de país si viene (506 + 8 dígitos) para comparar."""
+    d = re.sub(r"\D", "", tel or "")
+    pais = CFG["pais_telefono"]
+    if pais and len(d) == len(pais) + 8 and d.startswith(pais):
+        d = d[len(pais):]
+    return d
+
+
+def cliente_con_telefono(tel, excluir_id=None):
+    """Devuelve el cliente que ya usa ese teléfono (o None)."""
+    d = tel_normal(tel)
+    if not d:
+        return None
+    for r in q("SELECT id, nombre, telefono FROM clientes"):
+        if r["id"] != excluir_id and tel_normal(r["telefono"]) == d:
+            return r
+    return None
+
+
+def error_telefono(tel, excluir_id=None):
+    """Texto de error si el teléfono es inválido o ya está registrado; si no, None."""
+    d = tel_normal(tel)
+    if not d:
+        return None
+    if len(d) < 8:
+        return "El teléfono parece incompleto (faltan dígitos)."
+    otro = cliente_con_telefono(tel, excluir_id)
+    if otro:
+        return f"Ese número ya está registrado a nombre de «{otro['nombre']}». No se puede repetir."
+    return None
+
+
 def wa_link(tel, texto):
     digits = re.sub(r"\D", "", tel or "")
     if len(digits) == 8:
@@ -1277,6 +1310,8 @@ def page_clientes():
             if st.form_submit_button("Guardar cliente", type="primary"):
                 if not nombre.strip():
                     st.error("Escribe el nombre del cliente.")
+                elif error_telefono(tel):
+                    st.error(error_telefono(tel))
                 else:
                     nuevo = ex("INSERT INTO clientes(nombre, telefono, cuota_quincenal, creado) VALUES (?,?,?,?)",
                                (nombre.strip(), tel.strip(), cuota, ahora().strftime(FMT)))
@@ -1404,6 +1439,8 @@ def page_cuenta(cid):
             if st.form_submit_button("Guardar cambios", type="primary"):
                 if not nombre.strip():
                     st.error("El nombre no puede quedar vacío.")
+                elif error_telefono(tel, cid):
+                    st.error(error_telefono(tel, cid))
                 else:
                     ex("UPDATE clientes SET nombre=?, telefono=?, cuota_quincenal=? WHERE id=?",
                        (nombre.strip(), tel.strip(), cuota, cid))

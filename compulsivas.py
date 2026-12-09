@@ -1278,9 +1278,11 @@ def page_clientes():
                 if not nombre.strip():
                     st.error("Escribe el nombre del cliente.")
                 else:
-                    ex("INSERT INTO clientes(nombre, telefono, cuota_quincenal, creado) VALUES (?,?,?,?)",
-                       (nombre.strip(), tel.strip(), cuota, ahora().strftime(FMT)))
-                    flash(f"Cliente «{nombre.strip()}» creado.")
+                    nuevo = ex("INSERT INTO clientes(nombre, telefono, cuota_quincenal, creado) VALUES (?,?,?,?)",
+                               (nombre.strip(), tel.strip(), cuota, ahora().strftime(FMT)))
+                    cod_nuevo = fmt_codigo(codigo_cliente(nuevo))
+                    flash(f"Cliente «{nombre.strip()}» creado. Su código es {cod_nuevo}: "
+                          "ábrelo en «Abrir expediente» para enviárselo por WhatsApp.")
                     st.rerun()
 
     buscar = st.text_input("🔎 Buscar cliente", placeholder="Nombre o teléfono")
@@ -1301,9 +1303,15 @@ def page_clientes():
                 f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>{badge}</div>'
                 f'<div class="cgrid"><div><small>Cuota quincenal</small><b>{h(money(r["cuota_quincenal"]))}</b></div>'
                 f'<div><small>Teléfono</small><b>{h(r["telefono"] or "—")}</b></div>'
-                f'<div><small>Último abono</small><b>{fecha_corta(r["ultimo_abono"])}</b></div></div>'),
+                f'<div><small>Último abono</small><b>{fecha_corta(r["ultimo_abono"])}</b></div>'
+                f'<div><small>Código</small><b>{h(fmt_codigo(codigo_cliente(r["id"])))}</b></div></div>'),
                 unsafe_allow_html=True)
-            st.button("Abrir expediente", key=f"cta_{r['id']}", on_click=abrir_cuenta, args=(r["id"],))
+            b1, b2 = st.columns(2)
+            b1.button("Abrir expediente", key=f"cta_{r['id']}", on_click=abrir_cuenta, args=(r["id"],),
+                      use_container_width=True)
+            with b2:
+                st.link_button("📲 Enviar código", wa_link(r["telefono"], texto_codigo_cliente(r["id"], r["nombre"])),
+                               type="primary", use_container_width=True)
 
 
 def page_cuenta(cid):
@@ -1329,8 +1337,10 @@ def page_cuenta(cid):
     with st.container(border=True):
         st.markdown("**🔑 Código de acceso del cliente**")
         st.markdown(f"## `{fmt_codigo(codigo_cliente(cid))}`")
-        st.caption("El cliente lo escribe en «Cliente de crédito» para entrar a su cuenta. "
-                   "Más abajo, en «Código y enlaces», puedes enviárselo por WhatsApp.")
+        st.caption("El cliente lo escribe en «Cliente de crédito» para entrar a su cuenta.")
+        boton_whatsapp(texto_codigo_cliente(cid, r["nombre"]), r["telefono"], "📲 Enviar código por WhatsApp")
+        if not url_catalogo():
+            st.caption("⚠️ Sin la «Dirección pública de la app» (Configuración) el mensaje lleva solo el código, sin enlace.")
 
     png_ec = estado_cuenta_png(cid)
     boton_enviar_imagen(png_ec, f"estado_cuenta_{cid}.png", texto_estado_cuenta(cid), r["telefono"],
@@ -2308,16 +2318,19 @@ def linea_link(cid):
     return f"\n\n🔗 Mira tu cuenta, pedidos y recibos aquí: {link}" if link else ""
 
 
+def texto_codigo_cliente(cid, nombre):
+    cod = fmt_codigo(codigo_cliente(cid))
+    cat = url_catalogo()
+    entrada = (f"1️⃣ Entra aquí: {cat}\n2️⃣ Toca «Cliente de crédito»\n3️⃣ Escribe tu código: *{cod}*\n"
+               if cat else f"Tu código de cliente es: *{cod}*\n(Lo escribes en «Cliente de crédito» al entrar a nuestra app.)\n")
+    return (f"Hola {nombre} 👋 Te saluda {CFG['nombre_negocio']}.\n"
+            f"Con tu código puedes ver tu saldo, tus pedidos y tus recibos cuando quieras 💖\n\n"
+            f"{entrada}\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
+
+
 def bloque_enlace_cliente(cid, r):
     cod = fmt_codigo(codigo_cliente(cid))
     st.markdown(f"**Código de cliente:** `{cod}`")
-    cat = url_catalogo()
-    if cat:
-        st.caption("El cliente abre el enlace del catálogo, toca «Cliente de crédito» y escribe este código.")
-        msg = (f"Hola {r['nombre']} 👋 Te saluda {CFG['nombre_negocio']}. Entra aquí: {cat}\n"
-               f"Toca «Cliente de crédito» y escribe tu código: *{cod}*\n"
-               f"✨ _{CFG['lema'].strip('¡!')}_ ✨")
-        boton_whatsapp(msg, r["telefono"], "📲 Enviar código y enlace por WhatsApp")
     st.button("🔄 Generar código nuevo", key=f"regen_cod_{cid}", on_click=regenerar_codigo, args=(cid,),
               help="El código anterior dejará de funcionar.")
     link = link_cliente(cid)

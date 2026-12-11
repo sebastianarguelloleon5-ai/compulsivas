@@ -490,8 +490,6 @@ def registrar_pago(cid, monto, metodo, nota=""):
         saldo = c.execute(
             "SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
             "FROM movimientos_credito WHERE cliente_id=?", (cid,)).fetchone()[0]
-        if monto > saldo + 0.005:
-            raise ValueError("El abono supera el saldo pendiente.")
         nuevo = round(saldo - monto, 2)
         f = ahora().strftime(FMT)
         pid = c.execute(
@@ -1011,8 +1009,11 @@ def comprobante_png(p):
     fila(780 + DY, "Monto abonado", money(p["monto"]), VERDE)
 
     d.rounded_rectangle((PAD, 850 + DY, W - PAD, 960 + DY), radius=20, fill=CLARO)
-    d.text((W / 2, 885 + DY), "NUEVO SALDO RESTANTE", font=font(22), fill=GRIS, anchor="mm")
-    if p["saldo_nuevo"] <= 0.005:
+    d.text((W / 2, 885 + DY), "NUEVO SALDO", font=font(22), fill=GRIS, anchor="mm")
+    if p["saldo_nuevo"] < -0.005:
+        d.text((W / 2, 931 + DY), f"Saldo a favor {money(-p['saldo_nuevo'])}", font=font(40, True), fill=VERDE,
+               anchor="mm")
+    elif p["saldo_nuevo"] <= 0.005:
         d.text((W / 2, 931 + DY), "¡Cuenta al día!", font=font(44, True), fill=VERDE, anchor="mm")
     else:
         d.text((W / 2, 931 + DY), money(p["saldo_nuevo"]), font=font(44, True), fill=ROJO, anchor="mm")
@@ -1031,7 +1032,12 @@ def png_a_pdf(png_bytes):
 
 
 def texto_recibo(p):
-    estado = "✅ Cuenta al día" if p["saldo_nuevo"] <= 0.005 else f"*Nuevo saldo: {money(p['saldo_nuevo'])}*"
+    if p["saldo_nuevo"] < -0.005:
+        estado = f"✅ *Saldo a favor: {money(-p['saldo_nuevo'])}*"
+    elif p["saldo_nuevo"] <= 0.005:
+        estado = "✅ Cuenta al día"
+    else:
+        estado = f"*Nuevo saldo: {money(p['saldo_nuevo'])}*"
     return (
         f"🧾 *Comprobante de pago {recibo_num(p['id'])}*\n"
         f"*{CFG['nombre_negocio']}*\n"
@@ -2309,29 +2315,31 @@ def page_abonos():
             ("Abonado esta quincena", money(r["abonado_q"]), "green" if r["abonado_q"] > 0 else "amber"),
         ])
         if saldo < -0.005:
-            st.info(f"Este cliente tiene {money(-saldo)} a favor: se descuenta solo de su próxima compra a "
-                    "crédito. Si se lo devuelves, regístralo en su expediente (Clientes).")
+            st.info(f"Este cliente tiene {money(-saldo)} a favor. Si abona más, se suma a su saldo a favor.")
         elif saldo <= 0.005:
-            st.success("Este cliente está al día, no tiene saldo pendiente.")
-        else:
-            liquidar = st.toggle("Liquidar saldo completo", key=f"liq_{cid}")
-            sugerido = min(cuota, saldo) if cuota > 0 else saldo
-            entrada = st.number_input(
-                "Monto del abono", min_value=0.0, max_value=saldo, value=float(sugerido), step=1000.0,
-                disabled=liquidar, key=f"monto_{cid}_{int(saldo * 100)}")
-            monto = saldo if liquidar else entrada
-            metodo = st.radio("Método de pago", METODOS, horizontal=True, key="pago_metodo")
-            nota = st.text_input("Nota (opcional)", key=f"nota_{cid}_{int(saldo * 100)}")
-            st.caption(f"Nuevo saldo después del abono: **{money(max(saldo - monto, 0))}**")
-            if st.button("✅ Registrar abono", type="primary"):
-                try:
-                    pid = registrar_pago(cid, monto, metodo, nota.strip())
-                except ValueError as e:
-                    st.error(str(e))
-                else:
-                    st.session_state["ultimo_pago"] = pid
-                    flash(f"Abono de {money(monto)} registrado. El saldo fue actualizado.")
-                    st.rerun()
+            st.info("Este cliente no debe nada. Si registras un abono, queda como saldo a favor "
+                    "y se descuenta de su próxima compra a crédito.")
+        liquidar = saldo > 0.005 and st.toggle("Liquidar saldo completo", key=f"liq_{cid}")
+        sugerido = min(cuota, saldo) if (cuota > 0 and saldo > 0.005) else (saldo if saldo > 0.005 else cuota)
+        entrada = st.number_input(
+            "Monto del abono", min_value=0.0, value=float(max(sugerido, 0.0)), step=1000.0,
+            disabled=liquidar, key=f"monto_{cid}_{int(saldo * 100)}")
+        monto = saldo if liquidar else entrada
+        metodo = st.radio("Método de pago", METODOS, horizontal=True, key="pago_metodo")
+        nota = st.text_input("Nota (opcional)", key=f"nota_{cid}_{int(saldo * 100)}")
+        nuevo = saldo - monto
+        st.caption(f"Nuevo saldo después del abono: **{money(nuevo) if nuevo > 0.005 else ('A favor ' + money(-nuevo) if nuevo < -0.005 else money(0))}**")
+        if saldo > 0.005 and monto > saldo + 0.005:
+            st.warning(f"El abono supera lo que debe: {money(monto - saldo)} quedará como saldo a favor.")
+        if st.button("✅ Registrar abono", type="primary"):
+            try:
+                pid = registrar_pago(cid, monto, metodo, nota.strip())
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                st.session_state["ultimo_pago"] = pid
+                flash(f"Abono de {money(monto)} registrado. El saldo fue actualizado.")
+                st.rerun()
 
     ultimo = st.session_state.get("ultimo_pago")
     if ultimo:

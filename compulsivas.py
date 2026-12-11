@@ -89,6 +89,15 @@ CREATE TABLE IF NOT EXISTS clientes (
     codigo TEXT
 );
 
+CREATE TABLE IF NOT EXISTS producto_variantes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    producto_id INTEGER NOT NULL,
+    talla TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT '',
+    stock INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_var_prod ON producto_variantes(producto_id);
+
 CREATE TABLE IF NOT EXISTS pedido_fotos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     pedido_id INTEGER NOT NULL,
@@ -176,6 +185,7 @@ CREATE TABLE IF NOT EXISTS pedido_items (
     nombre TEXT NOT NULL,
     precio REAL NOT NULL,
     cantidad INTEGER NOT NULL,
+    variante_id INTEGER,
     stock_descontado INTEGER  -- cuántas unidades se restaron de verdad del stock (NULL = aún no)
 );
 
@@ -255,6 +265,8 @@ def init_db():
             c.execute("ALTER TABLE movimientos_credito ADD COLUMN pedido_id INTEGER")
         if "stock_descontado" not in {r[1] for r in c.execute("PRAGMA table_info(pedido_items)")}:
             c.execute("ALTER TABLE pedido_items ADD COLUMN stock_descontado INTEGER")
+        if "variante_id" not in {r[1] for r in c.execute("PRAGMA table_info(pedido_items)")}:
+            c.execute("ALTER TABLE pedido_items ADD COLUMN variante_id INTEGER")
         if "cargado" not in {r[1] for r in c.execute("PRAGMA table_info(pedidos)")}:
             c.execute("ALTER TABLE pedidos ADD COLUMN cargado INTEGER NOT NULL DEFAULT 0")
             # los pedidos a crédito ya entregados antes de este cambio ya estaban cargados a la cuenta
@@ -490,10 +502,56 @@ def registrar_pago(cid, monto, metodo, nota=""):
     return pid
 
 
+def variantes(pid):
+    return q("SELECT id, talla, color, stock FROM producto_variantes WHERE producto_id=? ORDER BY id", (pid,))
+
+
+def etiqueta_variante(v):
+    return " · ".join(x for x in (v["talla"], v["color"]) if x) or "Única"
+
+
+def sync_stock(c, pid):
+    """El stock de un producto con variantes es la suma de sus variantes."""
+    if c.execute("SELECT 1 FROM producto_variantes WHERE producto_id=?", (pid,)).fetchone():
+        c.execute("UPDATE productos SET stock=(SELECT COALESCE(SUM(MAX(stock,0)),0) FROM producto_variantes "
+                  "WHERE producto_id=?) WHERE id=?", (pid, pid))
+
+
+def combinaciones(tallas, colores):
+    """«S, M» + «Negro, Rojo» → [(S,Negro),(S,Rojo),(M,Negro),(M,Rojo)] (cualquiera puede ir vacío)."""
+    ts = [t.strip() for t in (tallas or "").split(",") if t.strip()] or [""]
+    cs = [x.strip() for x in (colores or "").split(",") if x.strip()] or [""]
+    return [(t, x) for t in ts for x in cs if t or x]
+
+
+def agregar_variantes(pid, tallas, colores, stock):
+    """Crea las combinaciones que todavía no existen. Devuelve cuántas agregó."""
+    with tx() as c:
+        ya = {(r["talla"].lower(), r["color"].lower()) for r in
+              c.execute("SELECT talla, color FROM producto_variantes WHERE producto_id=?", (pid,))}
+        n = 0
+        for t, x in combinaciones(tallas, colores):
+            if (t.lower(), x.lower()) in ya:
+                continue
+            c.execute("INSERT INTO producto_variantes(producto_id, talla, color, stock) VALUES (?,?,?,?)",
+                      (pid, t, x, int(stock)))
+            n += 1
+        sync_stock(c, pid)
+    return n
+
+
 def descontar_stock(c, it):
     """Resta del stock lo que haya del artículo (sin bajar de 0) y anota cuánto se restó de
     verdad, para que al cancelar se devuelva exactamente eso y el stock no crezca solo."""
     if not it["producto_id"]:
+        return
+    if it["variante_id"]:
+        v = c.execute("SELECT stock FROM producto_variantes WHERE id=?", (it["variante_id"],)).fetchone()
+        quitar = min(max(int(v["stock"]), 0), int(it["cantidad"])) if v else 0
+        if quitar:
+            c.execute("UPDATE producto_variantes SET stock = stock - ? WHERE id=?", (quitar, it["variante_id"]))
+            sync_stock(c, it["producto_id"])
+        c.execute("UPDATE pedido_items SET stock_descontado=? WHERE id=?", (quitar, it["id"]))
         return
     r = c.execute("SELECT stock FROM productos WHERE id=?", (it["producto_id"],)).fetchone()
     quitar = min(max(int(r["stock"]), 0), int(it["cantidad"])) if r else 0
@@ -531,8 +589,9 @@ def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
             "VALUES (?,?,?,?,?,?,?)",
             (cliente_id, ahora().strftime(FMT), "Pendiente", forma_pago, metodo, total, nota)).lastrowid
         c.executemany(
-            "INSERT INTO pedido_items(pedido_id, producto_id, nombre, precio, cantidad) VALUES (?,?,?,?,?)",
-            [(pid, i["pid"], i["nombre"], i["precio"], i["cant"]) for i in items])
+            "INSERT INTO pedido_items(pedido_id, producto_id, nombre, precio, cantidad, variante_id) "
+            "VALUES (?,?,?,?,?,?)",
+            [(pid, i["pid"], i["nombre"], i["precio"], i["cant"], i.get("vid")) for i in items])
         cargar_credito(c, pid)
     if entregar_ya:
         entregar_pedido(pid)
@@ -584,7 +643,11 @@ def cancelar_pedido(pid):
                     # Se devuelve solo lo que de verdad se restó (si faltaba stock, se restó menos).
                     # Pedidos anteriores a este cambio no lo tienen anotado: se devuelve la cantidad.
                     devolver = it["stock_descontado"] if it["stock_descontado"] is not None else it["cantidad"]
-                    if devolver:
+                    if devolver and it["variante_id"]:
+                        c.execute("UPDATE producto_variantes SET stock = stock + ? WHERE id=?",
+                                  (devolver, it["variante_id"]))
+                        sync_stock(c, it["producto_id"])
+                    elif devolver:
                         c.execute("UPDATE productos SET stock = stock + ? WHERE id=?",
                                   (devolver, it["producto_id"]))
             c.execute("UPDATE pedido_items SET stock_descontado=NULL WHERE pedido_id=?", (pid,))
@@ -656,17 +719,24 @@ def eliminar_movimiento(mid):
 
 
 def faltantes_stock(items):
-    """Artículos del inventario cuya cantidad pedida supera el stock actual.
-    items: dicts con «pid» y «cant». Devuelve [(producto_id, nombre, pedido, disponible)]."""
+    """Artículos cuya cantidad pedida supera el stock (de la variante, si la tiene).
+    items: dicts con «pid», «cant» y opcionalmente «vid». Devuelve [((pid, vid), nombre, pedido, disponible)]."""
     pedido = {}
     for i in items:
         if i.get("pid"):
-            pedido[i["pid"]] = pedido.get(i["pid"], 0) + int(i["cant"])
+            k = (i["pid"], i.get("vid") or 0)
+            pedido[k] = pedido.get(k, 0) + int(i["cant"])
     out = []
-    for pid, cant in pedido.items():
-        r = q1("SELECT nombre, stock FROM productos WHERE id=?", (pid,))
+    for (pid, vid), cant in pedido.items():
+        if vid:
+            r = q1("SELECT p.nombre, v.talla, v.color, v.stock FROM producto_variantes v "
+                   "JOIN productos p ON p.id=v.producto_id WHERE v.id=?", (vid,))
+            nombre = f"{r['nombre']} ({etiqueta_variante(r)})" if r else ""
+        else:
+            r = q1("SELECT nombre, stock FROM productos WHERE id=?", (pid,))
+            nombre = r["nombre"] if r else ""
         if r and cant > r["stock"]:
-            out.append((pid, r["nombre"], cant, max(int(r["stock"]), 0)))
+            out.append(((pid, vid), nombre, cant, max(int(r["stock"]), 0)))
     return out
 
 
@@ -1823,23 +1893,32 @@ def form_nuevo_pedido():
             "Artículo", [0] + list(pmap), key="ped_prod",
             format_func=lambda i: "✍️ Artículo libre (escribir)" if i == 0 else
             f"{pmap[i]['nombre']} — {money(pmap[i]['precio'])} (stock {pmap[i]['stock']})")
+        vid_sel, etq_var = None, ""
         if sel == 0:
             nombre = st.text_input("Descripción del artículo", key="ped_libre_n")
             precio = st.number_input("Precio unitario", min_value=0.0, step=1000.0, key="ped_libre_p")
         else:
             nombre, precio = pmap[sel]["nombre"], float(pmap[sel]["precio"])
+            vars_ = variantes(sel)
+            if vars_:
+                vmap_ = {v["id"]: v for v in vars_}
+                vid_sel = st.selectbox("Talla / color", list(vmap_), key=f"ped_var_{sel}",
+                                       format_func=lambda i: f"{etiqueta_variante(vmap_[i])} (stock {vmap_[i]['stock']})")
+                etq_var = f" ({etiqueta_variante(vmap_[vid_sel])})"
         cant = st.number_input("Cantidad", min_value=1, step=1, value=1, key="ped_cant")
         if st.button("➕ Agregar artículo", key="ped_add"):
             if not nombre.strip() or precio <= 0:
                 st.error("Indica la descripción y un precio mayor a cero.")
             else:
+                nombre_final = nombre.strip() + etq_var
                 for it in items:
-                    if it["pid"] == (sel or None) and it["nombre"] == nombre.strip() and it["precio"] == precio:
+                    if (it["pid"] == (sel or None) and it.get("vid") == vid_sel
+                            and it["nombre"] == nombre_final and it["precio"] == precio):
                         it["cant"] += int(cant)
                         break
                 else:
-                    items.append({"pid": sel or None, "nombre": nombre.strip(), "precio": float(precio),
-                                  "cant": int(cant)})
+                    items.append({"pid": sel or None, "vid": vid_sel, "nombre": nombre_final,
+                                  "precio": float(precio), "cant": int(cant)})
                 st.rerun()
 
         kf = st.session_state.get("ped_foto_n", 0)
@@ -1961,8 +2040,9 @@ def page_pedidos():
                 if c3.button("✅ Entregar", key=f"ent_{p['id']}", type="primary"):
                     # El de contado descuenta stock al entregar: se avisa si no alcanzaba
                     falt = [] if p["forma_pago"] == "Crédito" else faltantes_stock(
-                        [{"pid": i["producto_id"], "cant": i["cantidad"]}
-                         for i in q("SELECT producto_id, cantidad FROM pedido_items WHERE pedido_id=?", (p["id"],))])
+                        [{"pid": i["producto_id"], "vid": i["variante_id"], "cant": i["cantidad"]}
+                         for i in q("SELECT producto_id, variante_id, cantidad FROM pedido_items WHERE pedido_id=?",
+                                    (p["id"],))])
                     try:
                         entregar_pedido(p["id"])
                     except ValueError as e:
@@ -2042,9 +2122,15 @@ def page_compras():
                     c.execute("INSERT INTO compras(fecha, proveedor, descripcion, monto, metodo, producto_id, cantidad) "
                               "VALUES (?,?,?,?,?,?,?)",
                               (con_hora(fecha), proveedor.strip(), desc.strip(), monto, metodo, pid, int(cant)))
-                    if pid and cant > 0:
+                    con_var = bool(pid) and c.execute("SELECT 1 FROM producto_variantes WHERE producto_id=?",
+                                                      (pid,)).fetchone() is not None
+                    if pid and cant > 0 and not con_var:
                         c.execute("UPDATE productos SET stock = stock + ? WHERE id=?", (int(cant), pid))
-                flash(f"Compra de {money(monto)} registrada" + (" y stock actualizado." if pid and cant > 0 else "."))
+                if pid and cant > 0 and con_var:
+                    flash(f"Compra de {money(monto)} registrada. Ese producto tiene tallas/colores: suma el stock en "
+                          "Inventario → Editar, en la variante que corresponda.", "warning")
+                else:
+                    flash(f"Compra de {money(monto)} registrada" + (" y stock actualizado." if pid and cant > 0 else "."))
                 st.rerun()
 
     st.markdown("##### Compras del mes")
@@ -2195,6 +2281,11 @@ def page_inventario():
             costo = st.number_input("Precio de costo (solo lo ves tú, el cliente nunca lo ve)", min_value=0.0, step=1000.0)
             fotos = st.file_uploader(f"Imágenes (opcional, hasta {MAX_IMAGENES})", type=["png", "jpg", "jpeg", "webp"],
                                      accept_multiple_files=True)
+            st.caption("Tallas y colores (opcional). Si los llenas, el stock se lleva por cada combinación.")
+            v1, v2, v3 = st.columns(3)
+            tallas_n = v1.text_input("Tallas", placeholder="S, M, L")
+            colores_n = v2.text_input("Colores", placeholder="Negro, Rojo")
+            stock_var = v3.number_input("Stock de cada una", min_value=0, step=1, value=0)
             visible = st.checkbox("Mostrar en el catálogo para clientes", value=True)
             if st.form_submit_button("Guardar producto", type="primary"):
                 if not nombre.strip():
@@ -2203,7 +2294,8 @@ def page_inventario():
                     nuevo_id = ex("INSERT INTO productos(nombre, categoria, precio, stock, visible, costo) VALUES (?,?,?,?,?,?)",
                                   (nombre.strip(), cat.strip(), precio, int(stock), int(visible), costo))
                     guardar_imagenes(nuevo_id, fotos)
-                    flash(f"Producto «{nombre.strip()}» agregado.")
+                    n_var = agregar_variantes(nuevo_id, tallas_n, colores_n, stock_var)
+                    flash(f"Producto «{nombre.strip()}» agregado" + (f" con {n_var} variante(s)." if n_var else "."))
                     st.rerun()
 
     # Sin la columna imagen: las imágenes se leen aparte, solo las que se muestran, y quedan en caché
@@ -2247,6 +2339,9 @@ def page_inventario():
                 f'<div><small>Ganancia</small><b>{h(money(p["precio"] - (p["costo"] or 0)))}</b></div>'
                 f'<div><small>Categoría</small><b>{h(p["categoria"] or "—")}</b></div></div>'),
                 unsafe_allow_html=True)
+            vars_p = variantes(p["id"])
+            if vars_p:
+                cd.caption("Variantes: " + " · ".join(f"{etiqueta_variante(v)} ({v['stock']})" for v in vars_p))
             # Interruptor en vez de expander: el formulario y sus imágenes solo se cargan al abrirlo
             if st.toggle("✏️ Editar", key=f"tedit_{p['id']}"):
                 imgs = imagenes_producto(p["id"], mapa)
@@ -2255,9 +2350,26 @@ def page_inventario():
                     cg = st.text_input("Categoría", p["categoria"] or "")
                     e1, e2 = st.columns(2)
                     pr = e1.number_input("Precio de venta", min_value=0.0, step=1000.0, value=float(p["precio"]))
-                    sk = e2.number_input("Stock", min_value=0, step=1, value=int(p["stock"]))
+                    sk = e2.number_input("Stock" + (" (suma de las variantes)" if vars_p else ""), min_value=0, step=1,
+                                         value=int(p["stock"]), disabled=bool(vars_p))
                     co = st.number_input("Precio de costo (privado)", min_value=0.0, step=1000.0,
                                          value=float(p["costo"] or 0), key=f"costo_{p['id']}")
+                    nuevo_stock_var, quitar_var = {}, []
+                    if vars_p:
+                        st.markdown("**Tallas y colores**")
+                        for v in vars_p:
+                            w1, w2, w3 = st.columns([3, 2, 1])
+                            w1.markdown(f"{h(etiqueta_variante(v))}", unsafe_allow_html=True)
+                            nuevo_stock_var[v["id"]] = w2.number_input(
+                                "Stock", min_value=0, step=1, value=max(int(v["stock"]), 0),
+                                key=f"vs_{v['id']}", label_visibility="collapsed")
+                            if w3.checkbox("Quitar", key=f"vq_{v['id']}"):
+                                quitar_var.append(v["id"])
+                    st.caption("Agregar tallas/colores nuevos (se crean las combinaciones que falten)")
+                    a1, a2, a3 = st.columns(3)
+                    add_t = a1.text_input("Tallas", key=f"vat_{p['id']}", placeholder="S, M, L")
+                    add_c = a2.text_input("Colores", key=f"vac_{p['id']}", placeholder="Negro, Rojo")
+                    add_s = a3.number_input("Stock de cada una", min_value=0, step=1, value=0, key=f"vas_{p['id']}")
                     quitar = []
                     if imgs:
                         st.caption("Imágenes actuales (marca las que quieras quitar)")
@@ -2281,6 +2393,13 @@ def page_inventario():
                         else:
                             ex("UPDATE productos SET nombre=?, categoria=?, precio=?, stock=?, visible=?, costo=? WHERE id=?",
                                (n.strip(), cg.strip(), pr, int(sk), int(vis), co, p["id"]))
+                            with tx() as c:
+                                for vid_, nuevo_s in nuevo_stock_var.items():
+                                    c.execute("UPDATE producto_variantes SET stock=? WHERE id=?", (int(nuevo_s), vid_))
+                                for vid_ in quitar_var:
+                                    c.execute("DELETE FROM producto_variantes WHERE id=?", (vid_,))
+                                sync_stock(c, p["id"])
+                            agregar_variantes(p["id"], add_t, add_c, add_s)
                             for iid in quitar:
                                 if iid is None:
                                     ex("UPDATE productos SET imagen=NULL WHERE id=?", (p["id"],))
@@ -2292,6 +2411,7 @@ def page_inventario():
                     if borrar:
                         if conf:
                             ex("DELETE FROM producto_imagenes WHERE producto_id=?", (p["id"],))
+                            ex("DELETE FROM producto_variantes WHERE producto_id=?", (p["id"],))
                             ex("DELETE FROM productos WHERE id=?", (p["id"],))
                             flash("Producto eliminado.")
                             st.rerun()
@@ -2444,9 +2564,14 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
         st.session_state.setdefault("cat_nombre", nombre_cliente)
     prods = q("SELECT id, nombre, categoria, precio, stock FROM productos WHERE visible=1")
     pmap = {p["id"]: p for p in prods}
+    vpor, vmap = {}, {}
+    for v in q("SELECT id, producto_id, talla, color, stock FROM producto_variantes ORDER BY id"):
+        vmap[v["id"]] = v
+        vpor.setdefault(v["producto_id"], []).append(v)
     mapa = mapa_imagenes()
     carro = st.session_state.setdefault("cat_cart", {})
-    carro = {k: v for k, v in carro.items() if k in pmap}
+    carro = {k: v for k, v in carro.items()
+             if isinstance(k, tuple) and k[0] in pmap and (k[1] in vmap or (k[1] == 0 and k[0] not in vpor))}
     st.session_state["cat_cart"] = carro
     aviso = st.session_state.pop("cat_aviso", None)
     if aviso:
@@ -2471,18 +2596,20 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
         else:
             total = 0.0
             lineas = []
-            for pid, cant in carro.items():
+            for clave, cant in carro.items():
+                pid, vid = clave
                 p = pmap[pid]
+                nom = p["nombre"] + (f" ({etiqueta_variante(vmap[vid])})" if vid else "")
                 sub = p["precio"] * cant
                 total += sub
-                lineas.append(f"• {cant} × {p['nombre']} — {money(sub)}")
+                lineas.append(f"• {cant} × {nom} — {money(sub)}")
                 c1, c2, c3, c4 = st.columns([5, 1, 1, 1])
-                c1.markdown(f"**{cant} ×** {h(p['nombre'])}  \n{h(money(sub))}", unsafe_allow_html=True)
-                maxi = max(int(p["stock"]), 0)
-                c2.button("➖", key=f"cm_{pid}", on_click=cat_cambiar, args=(pid, -1, maxi))
-                c3.button("➕", key=f"cp_{pid}", on_click=cat_cambiar, args=(pid, 1, maxi),
+                c1.markdown(f"**{cant} ×** {h(nom)}  \n{h(money(sub))}", unsafe_allow_html=True)
+                maxi = max(int(vmap[vid]["stock"] if vid else p["stock"]), 0)
+                c2.button("➖", key=f"cm_{pid}_{vid}", on_click=cat_cambiar, args=(clave, -1, maxi))
+                c3.button("➕", key=f"cp_{pid}_{vid}", on_click=cat_cambiar, args=(clave, 1, maxi),
                           disabled=cant >= maxi)
-                c4.button("🗑️", key=f"cx_{pid}", on_click=cat_cambiar, args=(pid, -cant, maxi))
+                c4.button("🗑️", key=f"cx_{pid}_{vid}", on_click=cat_cambiar, args=(clave, -cant, maxi))
             st.markdown(f"### Total: {h(money(total))}", unsafe_allow_html=True)
             nombre = st.text_input("Tu nombre", key="cat_nombre", placeholder="¿A nombre de quién?")
             nota = st.text_input("Nota (talla, color, entrega…)", key="cat_nota")
@@ -2492,7 +2619,9 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
                    + (f"\nNota: {nota.strip()}" if nota.strip() else ""))
             if cliente_id:
                 if st.button("✅ Confirmar mi pedido", type="primary", key="cat_confirmar"):
-                    its = [{"pid": k, "nombre": pmap[k]["nombre"], "precio": float(pmap[k]["precio"]), "cant": v}
+                    its = [{"pid": k[0], "vid": k[1] or None,
+                            "nombre": pmap[k[0]]["nombre"] + (f" ({etiqueta_variante(vmap[k[1]])})" if k[1] else ""),
+                            "precio": float(pmap[k[0]]["precio"]), "cant": v}
                            for k, v in carro.items()]
                     falt = faltantes_stock(its)
                     if falt:  # el stock cambió mientras armaba el pedido: se ajusta el carrito
@@ -2562,10 +2691,17 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
                     if p["stock"] <= 0:
                         st.markdown('<div class="cat-out">Agotado</div>', unsafe_allow_html=True)
                     else:
-                        en = carro.get(p["id"], 0)
+                        vid, disp = 0, int(p["stock"])
+                        disponibles = [v for v in vpor.get(p["id"], []) if v["stock"] > 0]
+                        if disponibles:
+                            vid = st.selectbox("Talla / color", [v["id"] for v in disponibles],
+                                               key=f"var_{p['id']}", label_visibility="collapsed",
+                                               format_func=lambda i: etiqueta_variante(vmap[i]))
+                            disp = int(vmap[vid]["stock"])
+                        en = carro.get((p["id"], vid), 0)
                         st.button("➕ Agregar" if not en else f"➕ Agregar otro ({en})",
                                   key=f"add_{p['id']}", on_click=cat_cambiar,
-                                  args=(p["id"], 1, int(p["stock"])), disabled=en >= p["stock"])
+                                  args=((p["id"], vid), 1, disp), disabled=en >= disp)
 
     if not nombre_cliente:
         st.markdown('<div class="cat-lema">' + h(CFG["lema"]) + '</div>', unsafe_allow_html=True)

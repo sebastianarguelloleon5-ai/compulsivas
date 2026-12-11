@@ -1210,6 +1210,123 @@ def boton_enviar_imagen(png, nombre_archivo, texto, telefono, etiqueta="📲 Env
     </script>""", height=64)
 
 
+def abonos_del_saldo(cid):
+    """Ids de los abonos (pagos) del saldo actual: los hechos desde la última vez que la cuenta
+    estuvo en cero y empezó una deuda nueva. Si la cuenta ya está saldada, los de la deuda que se saldó."""
+    movs = q("SELECT tipo, monto, pago_id FROM movimientos_credito WHERE cliente_id=? ORDER BY fecha, id", (cid,))
+    acum, ids = 0.0, []
+    for m in movs:
+        if m["tipo"] == "CARGO" and acum <= 0.005:
+            ids = []  # empieza una deuda nueva
+        acum += m["monto"] if m["tipo"] == "CARGO" else -m["monto"]
+        if m["tipo"] == "ABONO" and m["pago_id"] and m["monto"] > 0:
+            ids.append(m["pago_id"])
+    return ids
+
+
+def pagos_por_ids(ids):
+    if not ids:
+        return []
+    marcas = ",".join("?" * len(ids))
+    return q(f"SELECT p.*, c.nombre AS cliente, c.telefono FROM pagos p JOIN clientes c ON c.id=p.cliente_id "
+             f"WHERE p.id IN ({marcas}) ORDER BY p.fecha, p.id", tuple(ids))
+
+
+def texto_varios_abonos(cid, ids):
+    pagos = pagos_por_ids(ids)
+    if not pagos:
+        return ""
+    total = sum(p["monto"] for p in pagos)
+    saldo = float(q1("SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
+                     "FROM movimientos_credito WHERE cliente_id=?", (cid,))[0])
+    lineas = "\n".join(f"• {fecha_corta(p['fecha'])} · {recibo_num(p['id'])} · {p['metodo']} · {money(p['monto'])}"
+                       for p in pagos)
+    estado = "✅ Cuenta al día" if saldo <= 0.005 else f"*Saldo actual: {saldo_txt(saldo)}*"
+    return (f"🧾 *Resumen de abonos*\n*{CFG['nombre_negocio']}*\n👤 {pagos[0]['cliente']}\n\n{lineas}\n\n"
+            f"*Total abonado: {money(total)}*\n{estado}\n\n"
+            f"¡Gracias por su pago! 🙏\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
+
+
+def resumen_abonos_png(cid, ids):
+    pagos = pagos_por_ids(ids)
+    total = sum(p["monto"] for p in pagos)
+    saldo = float(q1("SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
+                     "FROM movimientos_credito WHERE cliente_id=?", (cid,))[0])
+    W, PAD, DY = 800, 60, 110
+    H = (290 + DY) + 66 + 70 + 58 * len(pagos) + 270 + 190
+    MAGENTA, VERDE, ROJO = (234, 74, 154), (22, 163, 74), (220, 38, 38)
+    OSCURO, GRIS, CLARO = (59, 29, 36), (107, 114, 128), (253, 231, 241)
+    img = Image.new("RGB", (W, H), (251, 226, 239))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((30, 30, W - 30, H - 30), radius=28, fill="white")
+    dibujar_encabezado(img, d, W, DY, "RESUMEN DE ABONOS", ahora().strftime("%d/%m/%Y"))
+    y = 290 + DY
+    d.text((PAD + 20, y), "Cliente", font=font(26), fill=GRIS, anchor="lm")
+    d.text((W - PAD - 20, y), pagos[0]["cliente"][:26], font=font(28, True), fill=OSCURO, anchor="rm")
+    d.line((PAD, y + 34, W - PAD, y + 34), fill=(243, 214, 228), width=2)
+    y += 76
+    d.text((PAD + 20, y), "ABONOS", font=font(22, True), fill=MAGENTA, anchor="lm")
+    y += 48
+    for p in pagos:
+        d.text((PAD + 20, y), f"{fecha_corta(p['fecha'])[:5]}  {recibo_num(p['id'])}  {p['metodo']}"[:34],
+               font=font(22), fill=OSCURO, anchor="lm")
+        d.text((W - PAD - 20, y), money(p["monto"]), font=font(26, True), fill=VERDE, anchor="rm")
+        y += 58
+    y += 8
+    d.rounded_rectangle((PAD, y, W - PAD, y + 100), radius=20, fill=CLARO)
+    d.text((W / 2, y + 28), f"TOTAL ABONADO ({len(pagos)})", font=font(22), fill=GRIS, anchor="mm")
+    d.text((W / 2, y + 68), money(total), font=font(44, True), fill=VERDE, anchor="mm")
+    y += 125
+    d.rounded_rectangle((PAD, y, W - PAD, y + 100), radius=20, fill=CLARO)
+    d.text((W / 2, y + 28), "SALDO A FAVOR" if saldo < -0.005 else "SALDO ACTUAL", font=font(22), fill=GRIS, anchor="mm")
+    if saldo <= 0.005:
+        d.text((W / 2, y + 68), "¡Cuenta al día!" if saldo > -0.005 else money(-saldo), font=font(40, True),
+               fill=VERDE, anchor="mm")
+    else:
+        d.text((W / 2, y + 68), money(saldo), font=font(44, True), fill=ROJO, anchor="mm")
+    d.text((W / 2, H - 185), "¡Gracias por su pago!", font=font(24), fill=GRIS, anchor="mm")
+    dibujar_lema(d, W, H - 125)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def enviar_varios_abonos(cid, abono_actual, prefijo):
+    """Opción de mandar al cliente varios abonos juntos: todos los de su saldo o los que se elijan."""
+    todos = abonos_del_saldo(cid)
+    if len(todos) < 2:
+        return
+    if not st.toggle(f"📚 Enviar varios abonos juntos ({len(todos)} de este saldo)", key=f"tvarios_{prefijo}"):
+        return
+    pagos = {p["id"]: p for p in pagos_por_ids(todos)}
+    modo = st.radio("¿Cuáles enviar?", ["Todos los abonos de este saldo", "Los que yo escoja"],
+                    key=f"vmodo_{prefijo}")
+    if modo.startswith("Todos"):
+        ids = todos
+    else:
+        etq = {i: f"{recibo_num(i)} · {fecha_corta(pagos[i]['fecha'])} · {pagos[i]['metodo']} · "
+                  f"{money(pagos[i]['monto'])}" for i in todos}
+        ids = st.multiselect("Marca los abonos", todos, default=[abono_actual] if abono_actual in todos else [],
+                             format_func=etq.get, key=f"vsel_{prefijo}")
+    if not ids:
+        st.info("Elige al menos un abono.")
+        return
+    ids = sorted(ids, key=lambda i: (pagos[i]["fecha"], i))
+    png = resumen_abonos_png(cid, ids)
+    texto = texto_varios_abonos(cid, ids)
+    tel = pagos[ids[0]]["telefono"]
+    st.caption(f"Se enviarán {len(ids)} abono(s) por un total de {money(sum(pagos[i]['monto'] for i in ids))}.")
+    boton_enviar_imagen(png, f"abonos_{cid}.png", texto, tel, "📲 Enviar resumen con imagen por WhatsApp")
+    boton_whatsapp(texto, tel, "💬 Solo texto, directo al chat del cliente", primary=False)
+    _, centro, _ = st.columns([1, 2, 1])
+    with centro:
+        st.image(png)
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇️ Descargar PNG", png, f"abonos_{cid}.png", "image/png", key=f"vpng_{prefijo}")
+    c2.download_button("📄 Descargar PDF", png_a_pdf(png), f"abonos_{cid}.pdf", "application/pdf",
+                       key=f"vpdf_{prefijo}")
+
+
 def mostrar_comprobante(pid, prefijo):
     p = datos_recibo(pid)
     if p is None:
@@ -1227,6 +1344,7 @@ def mostrar_comprobante(pid, prefijo):
                        "application/pdf", key=f"pdf_{prefijo}")
     with st.expander("📋 Ver o copiar el texto del mensaje"):
         st.code(texto_recibo(p), language=None, wrap_lines=True)
+    enviar_varios_abonos(p["cliente_id"], pid, prefijo)
 
 
 # ═══════════════════════════════════════════════════════════════

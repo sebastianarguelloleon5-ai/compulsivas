@@ -15,7 +15,7 @@ import io
 import re
 import secrets
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -24,7 +24,9 @@ from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+Image.MAX_IMAGE_PIXELS = 40_000_000  # protección contra imágenes gigantes
 
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.jpg"
 LOGO_CIRCULO = Path(__file__).parent / "assets" / "logo_circulo.png"
@@ -173,7 +175,8 @@ CREATE TABLE IF NOT EXISTS pedido_items (
     producto_id INTEGER REFERENCES productos(id) ON DELETE SET NULL,
     nombre TEXT NOT NULL,
     precio REAL NOT NULL,
-    cantidad INTEGER NOT NULL
+    cantidad INTEGER NOT NULL,
+    stock_descontado INTEGER  -- cuántas unidades se restaron de verdad del stock (NULL = aún no)
 );
 
 CREATE TABLE IF NOT EXISTS compras (
@@ -203,10 +206,25 @@ CREATE INDEX IF NOT EXISTS idx_pedidos_estado ON pedidos(estado);
 
 
 def conn():
-    c = sqlite3.connect(DB_PATH)
+    c = sqlite3.connect(DB_PATH, timeout=15)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
     return c
+
+
+@contextmanager
+def tx():
+    """Transacción que toma el bloqueo de escritura desde el inicio.
+    Evita que dos operaciones simultáneas lean el mismo saldo/estado y ambas escriban."""
+    with closing(conn()) as c:
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+        except BaseException:
+            c.rollback()
+            raise
+        else:
+            c.commit()
 
 
 def q(sql, params=()):
@@ -235,6 +253,8 @@ def init_db():
                 c.execute(f"ALTER TABLE ventas_contado ADD COLUMN {col} INTEGER")
         if "pedido_id" not in {r[1] for r in c.execute("PRAGMA table_info(movimientos_credito)")}:
             c.execute("ALTER TABLE movimientos_credito ADD COLUMN pedido_id INTEGER")
+        if "stock_descontado" not in {r[1] for r in c.execute("PRAGMA table_info(pedido_items)")}:
+            c.execute("ALTER TABLE pedido_items ADD COLUMN stock_descontado INTEGER")
         if "cargado" not in {r[1] for r in c.execute("PRAGMA table_info(pedidos)")}:
             c.execute("ALTER TABLE pedidos ADD COLUMN cargado INTEGER NOT NULL DEFAULT 0")
             # los pedidos a crédito ya entregados antes de este cambio ya estaban cargados a la cuenta
@@ -411,9 +431,9 @@ def resumen_clientes(ini, fin, cliente_id=None):
       COALESCE((SELECT SUM(CASE WHEN m.tipo='CARGO' THEN m.monto ELSE -m.monto END)
                 FROM movimientos_credito m WHERE m.cliente_id = c.id), 0) AS saldo,
       (SELECT MAX(m.fecha) FROM movimientos_credito m
-        WHERE m.cliente_id = c.id AND m.tipo='ABONO') AS ultimo_abono,
+        WHERE m.cliente_id = c.id AND m.tipo='ABONO' AND m.monto > 0) AS ultimo_abono,
       COALESCE((SELECT SUM(m.monto) FROM movimientos_credito m
-        WHERE m.cliente_id = c.id AND m.tipo='ABONO'
+        WHERE m.cliente_id = c.id AND m.tipo='ABONO' AND m.monto > 0
           AND date(m.fecha) BETWEEN ? AND ?), 0) AS abonado_q
     FROM clientes c
     """
@@ -453,7 +473,7 @@ def registrar_pago(cid, monto, metodo, nota=""):
     monto = round(float(monto), 2)
     if monto <= 0:
         raise ValueError("El monto debe ser mayor a cero.")
-    with closing(conn()) as c, c:
+    with tx() as c:
         saldo = c.execute(
             "SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
             "FROM movimientos_credito WHERE cliente_id=?", (cid,)).fetchone()[0]
@@ -470,6 +490,18 @@ def registrar_pago(cid, monto, metodo, nota=""):
     return pid
 
 
+def descontar_stock(c, it):
+    """Resta del stock lo que haya del artículo (sin bajar de 0) y anota cuánto se restó de
+    verdad, para que al cancelar se devuelva exactamente eso y el stock no crezca solo."""
+    if not it["producto_id"]:
+        return
+    r = c.execute("SELECT stock FROM productos WHERE id=?", (it["producto_id"],)).fetchone()
+    quitar = min(max(int(r["stock"]), 0), int(it["cantidad"])) if r else 0
+    if quitar:
+        c.execute("UPDATE productos SET stock = stock - ? WHERE id=?", (quitar, it["producto_id"]))
+    c.execute("UPDATE pedido_items SET stock_descontado=? WHERE id=?", (quitar, it["id"]))
+
+
 def cargar_credito(c, pid):
     """Suma el pedido a la cuenta única del cliente (una sola vez) y descuenta el stock."""
     p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
@@ -479,9 +511,7 @@ def cargar_credito(c, pid):
         raise ValueError("Un pedido a crédito necesita un cliente.")
     f = ahora().strftime(FMT)
     for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall():
-        if it["producto_id"]:
-            c.execute("UPDATE productos SET stock = MAX(stock - ?, 0) WHERE id=?",
-                      (it["cantidad"], it["producto_id"]))
+        descontar_stock(c, it)
         c.execute(
             "INSERT INTO movimientos_credito(cliente_id, fecha, tipo, monto, descripcion, producto_id, cantidad, pedido_id) "
             "VALUES (?,?,?,?,?,?,?,?)",
@@ -495,7 +525,7 @@ def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
     total = round(sum(i["precio"] * i["cant"] for i in items), 2)
     if forma_pago == "Crédito" and not cliente_id:
         raise ValueError("Un pedido a crédito necesita un cliente.")
-    with closing(conn()) as c, c:
+    with tx() as c:
         pid = c.execute(
             "INSERT INTO pedidos(cliente_id, fecha, estado, forma_pago, metodo, total, nota) "
             "VALUES (?,?,?,?,?,?,?)",
@@ -510,7 +540,7 @@ def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
 
 
 def definir_forma_pago(pid, forma, metodo):
-    with closing(conn()) as c, c:
+    with tx() as c:
         c.execute("UPDATE pedidos SET forma_pago=?, metodo=? WHERE id=?",
                   (forma, metodo if forma == "Contado" else None, pid))
         cargar_credito(c, pid)
@@ -518,7 +548,7 @@ def definir_forma_pago(pid, forma, metodo):
 
 def entregar_pedido(pid):
     """Entrega: el pedido a crédito ya está en la cuenta; el de contado descuenta stock y registra la venta."""
-    with closing(conn()) as c, c:
+    with tx() as c:
         p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
         if p is None or p["estado"] in ("Entregado", "Cancelado"):
             raise ValueError("Este pedido ya está cerrado.")
@@ -532,9 +562,7 @@ def entregar_pedido(pid):
             cargar_credito(c, pid)  # por si es un pedido antiguo que aún no estaba en la cuenta
         else:
             for it in items:
-                if it["producto_id"]:
-                    c.execute("UPDATE productos SET stock = MAX(stock - ?, 0) WHERE id=?",
-                              (it["cantidad"], it["producto_id"]))
+                descontar_stock(c, it)
             detalle = ", ".join(f"{i['cantidad']} × {i['nombre']}" for i in items)
             c.execute("INSERT INTO ventas_contado(fecha, total, metodo, detalle, cliente_id, pedido_id) "
                       "VALUES (?,?,?,?,?,?)", (f, p["total"], p["metodo"] or "Efectivo", detalle,
@@ -543,8 +571,9 @@ def entregar_pedido(pid):
 
 
 def cancelar_pedido(pid):
-    """Cancela; si ya estaba en la cuenta del cliente, lo quita y devuelve el stock."""
-    with closing(conn()) as c, c:
+    """Cancela; si ya estaba en la cuenta del cliente, lo quita y devuelve el stock.
+    Devuelve el saldo con que queda el cliente (negativo = saldo a favor) o None."""
+    with tx() as c:
         p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
         if p is None or p["estado"] in ("Entregado", "Cancelado"):
             raise ValueError("Este pedido ya está cerrado.")
@@ -552,10 +581,97 @@ def cancelar_pedido(pid):
             c.execute("DELETE FROM movimientos_credito WHERE pedido_id=? AND tipo='CARGO'", (pid,))
             for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall():
                 if it["producto_id"]:
-                    c.execute("UPDATE productos SET stock = stock + ? WHERE id=?",
-                              (it["cantidad"], it["producto_id"]))
+                    # Se devuelve solo lo que de verdad se restó (si faltaba stock, se restó menos).
+                    # Pedidos anteriores a este cambio no lo tienen anotado: se devuelve la cantidad.
+                    devolver = it["stock_descontado"] if it["stock_descontado"] is not None else it["cantidad"]
+                    if devolver:
+                        c.execute("UPDATE productos SET stock = stock + ? WHERE id=?",
+                                  (devolver, it["producto_id"]))
+            c.execute("UPDATE pedido_items SET stock_descontado=NULL WHERE pedido_id=?", (pid,))
             c.execute("UPDATE pedidos SET cargado=0 WHERE id=?", (pid,))
         c.execute("UPDATE pedidos SET estado='Cancelado' WHERE id=?", (pid,))
+        if p["cliente_id"]:
+            return saldo_de(c, p["cliente_id"])
+    return None
+
+
+# ── Saldo a favor, devoluciones y correcciones ──────────────────
+def saldo_de(c, cid):
+    """Saldo de la cuenta del cliente (positivo = debe; negativo = saldo a favor)."""
+    return float(c.execute(
+        "SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
+        "FROM movimientos_credito WHERE cliente_id=?", (cid,)).fetchone()[0])
+
+
+def saldo_txt(s):
+    """Texto del saldo: «₡5,000» si debe, «₡5,000 a favor» si el negocio le debe a él."""
+    s = float(s or 0)
+    return f"{money(-s)} a favor" if s < -0.005 else money(max(s, 0))
+
+
+def kpi_saldo(s, etiqueta="Saldo pendiente"):
+    s = float(s or 0)
+    if s < -0.005:
+        return ("Saldo a favor", money(-s), "green")
+    return (etiqueta, money(max(s, 0)), "red" if s > 0.005 else "green")
+
+
+def es_cargo(m):
+    """Los cargos y las devoluciones (abono negativo) suben el saldo."""
+    return m["tipo"] == "CARGO" or m["monto"] < 0
+
+
+def etiqueta_mov(m):
+    if m["tipo"] == "CARGO":
+        return "🔴 Compra"
+    return "↩️ Devolución" if m["monto"] < 0 else "🟢 Abono"
+
+
+def devolver_saldo_favor(cid, metodo):
+    """Registra que se le devolvió al cliente su saldo a favor (deja la cuenta en cero)."""
+    with tx() as c:
+        saldo = saldo_de(c, cid)
+        if saldo >= -0.005:
+            raise ValueError("Este cliente no tiene saldo a favor.")
+        monto = round(-saldo, 2)
+        c.execute("INSERT INTO movimientos_credito(cliente_id, fecha, tipo, monto, descripcion) "
+                  "VALUES (?,?,?,?,?)",
+                  (cid, ahora().strftime(FMT), "ABONO", -monto, f"Devolución de saldo a favor · {metodo}"))
+    return monto
+
+
+def eliminar_movimiento(mid):
+    """Borra un abono, una devolución o un cargo manual registrado por error.
+    Los cargos de pedidos no se borran aquí: se quitan cancelando el pedido."""
+    with tx() as c:
+        m = c.execute("SELECT * FROM movimientos_credito WHERE id=?", (mid,)).fetchone()
+        if m is None:
+            raise ValueError("Ese movimiento ya no existe.")
+        if m["pedido_id"]:
+            raise ValueError("Los cargos de un pedido se quitan cancelando el pedido.")
+        c.execute("DELETE FROM movimientos_credito WHERE id=?", (mid,))
+        if m["pago_id"]:
+            c.execute("DELETE FROM pagos WHERE id=?", (m["pago_id"],))
+        return m["pago_id"]
+
+
+def faltantes_stock(items):
+    """Artículos del inventario cuya cantidad pedida supera el stock actual.
+    items: dicts con «pid» y «cant». Devuelve [(producto_id, nombre, pedido, disponible)]."""
+    pedido = {}
+    for i in items:
+        if i.get("pid"):
+            pedido[i["pid"]] = pedido.get(i["pid"], 0) + int(i["cant"])
+    out = []
+    for pid, cant in pedido.items():
+        r = q1("SELECT nombre, stock FROM productos WHERE id=?", (pid,))
+        if r and cant > r["stock"]:
+            out.append((pid, r["nombre"], cant, max(int(r["stock"]), 0)))
+    return out
+
+
+def texto_faltantes(falt):
+    return ", ".join(f"{n} (piden {p}, hay {d})" for _, n, p, d in falt)
 
 
 def procesar_imagen(archivo, lado=500):
@@ -563,8 +679,19 @@ def procesar_imagen(archivo, lado=500):
         return None
     if getattr(archivo, "size", 0) > 8 * 1024 * 1024:
         raise ValueError("La imagen pesa más de 8 MB.")
-    Image.MAX_IMAGE_PIXELS = 40_000_000
-    img = Image.open(archivo).convert("RGB")
+    img = Image.open(archivo)
+    if img.width * img.height > Image.MAX_IMAGE_PIXELS:
+        raise ValueError("La imagen es demasiado grande.")
+    # Respeta la orientación con que el celular guardó la foto (si no, sale girada)
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        # PNG con transparencia: se pone sobre fondo blanco (si no, el fondo sale negro)
+        img = img.convert("RGBA")
+        fondo = Image.new("RGB", img.size, (255, 255, 255))
+        fondo.paste(img, mask=img.getchannel("A"))
+        img = fondo
+    else:
+        img = img.convert("RGB")
     img.thumbnail((lado, lado))
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=85)
@@ -574,13 +701,34 @@ def procesar_imagen(archivo, lado=500):
 MAX_IMAGENES = 6
 
 
-def imagenes_producto(p):
+@st.cache_data(max_entries=600, show_spinner=False)
+def imagen_producto(pid, iid):
+    """Bytes de una imagen (iid=None → la principal del producto). Se guarda en caché:
+    las imágenes nunca se modifican, solo se agregan o se borran."""
+    if iid is None:
+        r = q1("SELECT imagen FROM productos WHERE id=?", (pid,))
+    else:
+        r = q1("SELECT imagen FROM producto_imagenes WHERE id=?", (iid,))
+    return r[0] if r else None
+
+
+def mapa_imagenes():
+    """{producto_id: [id_extra | None, ...]} sin leer las imágenes (solo los ids)."""
+    out = {}
+    for r in q("SELECT id FROM productos WHERE imagen IS NOT NULL"):
+        out.setdefault(r["id"], []).append(None)
+    for r in q("SELECT producto_id, id FROM producto_imagenes ORDER BY id"):
+        out.setdefault(r["producto_id"], []).append(r["id"])
+    return out
+
+
+def imagenes_producto(pid, mapa):
     """Lista de (id_extra | None, bytes): la imagen principal y las adicionales."""
     out = []
-    if p["imagen"]:
-        out.append((None, p["imagen"]))
-    out += [(r["id"], r["imagen"]) for r in
-            q("SELECT id, imagen FROM producto_imagenes WHERE producto_id=? ORDER BY id", (p["id"],))]
+    for iid in mapa.get(pid, []):
+        data = imagen_producto(pid, iid)
+        if data:
+            out.append((iid, data))
     return out
 
 
@@ -601,8 +749,25 @@ def guardar_imagenes(pid, archivos):
         actual += 1
 
 
+@st.cache_data(max_entries=300, show_spinner=False)
+def foto_pedido(fid):
+    """Bytes de una foto de pedido (las fotos nunca se modifican, solo se borran)."""
+    r = q1("SELECT imagen FROM pedido_fotos WHERE id=?", (fid,))
+    return r[0] if r else None
+
+
+def ids_fotos_pedido(pid):
+    return [r["id"] for r in q("SELECT id FROM pedido_fotos WHERE pedido_id=? ORDER BY id", (pid,))]
+
+
 def fotos_pedido(pid):
-    return q("SELECT id, imagen FROM pedido_fotos WHERE pedido_id=? ORDER BY id", (pid,))
+    """Lista de {"id", "imagen"} de las fotos del pedido."""
+    out = []
+    for fid in ids_fotos_pedido(pid):
+        data = foto_pedido(fid)
+        if data:
+            out.append({"id": fid, "imagen": data})
+    return out
 
 
 def guardar_fotos_pedido(pid, archivos):
@@ -622,8 +787,11 @@ def guardar_fotos_pedido(pid, archivos):
 def panel_fotos_pedido(p):
     """Zona del administrador: tomar/subir fotos del pedido, enviarlas y quitarlas."""
     pid = p["id"]
-    fotos = fotos_pedido(pid)
-    with st.expander(f"📸 Fotos del pedido ({len(fotos)})"):
+    n_fotos = len(ids_fotos_pedido(pid))
+    # Se usa un interruptor (no un expander) para que las fotos y la cámara solo se
+    # carguen cuando se abre: el contenido de un expander se ejecuta aunque esté cerrado.
+    if st.toggle(f"📸 Fotos del pedido ({n_fotos})", key=f"tfotos_{pid}"):
+        fotos = fotos_pedido(pid)
         st.caption("Toma fotos de lo que encargó el cliente. Él las ve en su panel, en este pedido.")
         cam = st.camera_input("Tomar foto", key=f"cam_{pid}_{len(fotos)}")
         subir = st.file_uploader("…o elegir de la galería", type=["png", "jpg", "jpeg", "webp"],
@@ -841,7 +1009,7 @@ def texto_pedido(pid):
     if ped["forma_pago"] == "Crédito":
         pago = ("Pago: a crédito (ya sumado a tu cuenta)" if ped["cargado"]
                 else "Pago: a crédito (se suma a tu cuenta al entregar)")
-        extra = f"\nSaldo actual de tu cuenta: {money(saldo)}" if ped["cargado"] and saldo is not None else ""
+        extra = f"\nSaldo actual de tu cuenta: {saldo_txt(saldo)}" if ped["cargado"] and saldo is not None else ""
     elif ped["forma_pago"] == "Por definir":
         pago, extra = "Pago: lo confirmamos contigo", ""
     else:
@@ -851,7 +1019,7 @@ def texto_pedido(pid):
             + (f"👤 {ped['cliente']}\n" if ped["cliente"] else "")
             + f"Estado: {ped['estado']}\n\n{lineas}\n\n*Total: {money(ped['total'])}*\n{pago}{extra}\n\n"
             + (f"📸 Mira las fotos de tu pedido aquí: {link_cliente(ped['cliente_id'])}\n\n"
-               if ped["cliente_id"] and fotos_pedido(pid) and link_cliente(ped["cliente_id"]) else "")
+               if ped["cliente_id"] and ids_fotos_pedido(pid) and link_cliente(ped["cliente_id"]) else "")
             + f"¡Gracias por tu compra! 🛍️\n✨ _{CFG['lema'].strip('¡!')}_ ✨")
 
 
@@ -861,13 +1029,18 @@ def texto_estado_cuenta(cid):
     movs = q("SELECT fecha, tipo, monto, descripcion FROM movimientos_credito WHERE cliente_id=? "
              "ORDER BY fecha DESC, id DESC LIMIT 6", (cid,))
     lineas = "\n".join(
-        f"{'🔴 Compra' if m['tipo'] == 'CARGO' else '🟢 Abono'} {fecha_corta(m['fecha'])} · "
-        f"{m['descripcion']} · {money(m['monto'])}" for m in movs)
-    pie = ("✅ ¡Estás al día!" if r["saldo"] <= 0.005 else
-           f"Tu cuota quincenal es de {money(r['cuota_quincenal'])}.")
+        f"{etiqueta_mov(m)} {fecha_corta(m['fecha'])} · "
+        f"{m['descripcion']} · {money(abs(m['monto']))}" for m in movs)
+    if r["saldo"] < -0.005:
+        cab, pie = f"*Saldo a favor: {money(-r['saldo'])}*", "Se descuenta de tu próxima compra."
+    elif r["saldo"] <= 0.005:
+        cab, pie = f"*Saldo pendiente: {money(0)}*", "✅ ¡Estás al día!"
+    else:
+        cab, pie = (f"*Saldo pendiente: {money(r['saldo'])}*",
+                    f"Tu cuota quincenal es de {money(r['cuota_quincenal'])}.")
     return (f"📋 *Estado de cuenta*\n*{CFG['nombre_negocio']}*\n"
             f"👤 {r['nombre']}\n📅 {ahora().strftime('%d/%m/%Y')}\n\n"
-            f"*Saldo pendiente: {money(r['saldo'])}*\n{pie}\n"
+            f"{cab}\n{pie}\n"
             + (f"\nÚltimos movimientos:\n{lineas}\n" if lineas else "")
             + f"\n¡Gracias por tu confianza! 🙏\n✨ _{CFG['lema'].strip('¡!')}_ ✨" + linea_link(cid))
 
@@ -927,7 +1100,7 @@ def comprobante_pedido_png(pid):
         d.text((W / 2, y + 12), "SALDO ACTUAL DE TU CUENTA" if ped["cargado"]
                else "SE SUMA A TU CUENTA AL ENTREGAR", font=font(22), fill=GRIS, anchor="mm")
         if ped["cargado"] and saldo is not None:
-            d.text((W / 2, y + 62), money(saldo), font=font(40, True), fill=ROJO if saldo > 0.005 else VERDE, anchor="mm")
+            d.text((W / 2, y + 62), saldo_txt(saldo), font=font(40, True), fill=ROJO if saldo > 0.005 else VERDE, anchor="mm")
         y += 110
     d.text((W / 2, H - 185), "¡Gracias por tu compra!", font=font(24), fill=GRIS, anchor="mm")
     dibujar_lema(d, W, H - 125)
@@ -980,8 +1153,11 @@ def estado_cuenta_png(cid):
     fila("Último abono", fecha_corta(r["ultimo_abono"]))
     y += 8
     d.rounded_rectangle((PAD, y, W - PAD, y + 120), radius=20, fill=CLARO)
-    d.text((W / 2, y + 32), "SALDO PENDIENTE", font=font(22), fill=GRIS, anchor="mm")
-    if r["saldo"] <= 0.005:
+    d.text((W / 2, y + 32), "SALDO A FAVOR" if r["saldo"] < -0.005 else "SALDO PENDIENTE",
+           font=font(22), fill=GRIS, anchor="mm")
+    if r["saldo"] < -0.005:
+        d.text((W / 2, y + 82), money(-r["saldo"]), font=font(50, True), fill=VERDE, anchor="mm")
+    elif r["saldo"] <= 0.005:
         d.text((W / 2, y + 82), "¡Estás al día!", font=font(46, True), fill=VERDE, anchor="mm")
     else:
         d.text((W / 2, y + 82), money(r["saldo"]), font=font(50, True), fill=ROJO, anchor="mm")
@@ -992,10 +1168,10 @@ def estado_cuenta_png(cid):
         d.text((PAD + 20, y), "Sin movimientos todavía", font=font(24), fill=GRIS, anchor="lm")
         y += 58
     for m in movs:
-        cargo = m["tipo"] == "CARGO"
+        cargo = es_cargo(m)
         d.text((PAD + 20, y), f"{fecha_corta(m['fecha'])[:5]}  {m['descripcion']}"[:30], font=font(21),
                fill=OSCURO, anchor="lm")
-        d.text((W - PAD - 20, y), ("+ " if cargo else "− ") + money(m["monto"]), font=font(24, True),
+        d.text((W - PAD - 20, y), ("+ " if cargo else "− ") + money(abs(m["monto"])), font=font(24, True),
                fill=ROJO if cargo else VERDE, anchor="rm")
         y += 58
     d.text((W / 2, H - 185), "¡Gracias por tu confianza!", font=font(24), fill=GRIS, anchor="mm")
@@ -1291,9 +1467,10 @@ def page_cobros():
         if not sin_deuda:
             st.info("Todos los clientes tienen saldo pendiente.")
         for r in sin_deuda:
+            etq = f"A favor {money(-r['saldo'])}" if r["saldo"] < -0.005 else "Sin deuda"
             st.markdown(flat(
                 f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>'
-                f'<span class="badge green">Sin deuda</span></div>'), unsafe_allow_html=True)
+                f'<span class="badge green">{h(etq)}</span></div>'), unsafe_allow_html=True)
 
 
 # ── Clientes y expedientes ──────────────────────────────────────
@@ -1332,8 +1509,12 @@ def page_clientes():
     for r in filas:
         with st.container(border=True):
             debe = r["saldo"] > 0.005
-            badge = (f'<span class="badge red">Debe {h(money(r["saldo"]))}</span>' if debe
-                     else '<span class="badge green">Al día</span>')
+            if debe:
+                badge = f'<span class="badge red">Debe {h(money(r["saldo"]))}</span>'
+            elif r["saldo"] < -0.005:
+                badge = f'<span class="badge green">A favor {h(money(-r["saldo"]))}</span>'
+            else:
+                badge = '<span class="badge green">Al día</span>'
             st.markdown(flat(
                 f'<div class="chead"><span class="cname">{h(r["nombre"])}</span>{badge}</div>'
                 f'<div class="cgrid"><div><small>Cuota quincenal</small><b>{h(money(r["cuota_quincenal"]))}</b></div>'
@@ -1360,10 +1541,10 @@ def page_cuenta(cid):
     titulo(r["nombre"], f"📞 {r['telefono'] or 'Sin teléfono'}")
 
     tot = q1("SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto END),0) AS cargos, "
-             "COALESCE(SUM(CASE WHEN tipo='ABONO' THEN monto END),0) AS abonos "
+             "COALESCE(SUM(CASE WHEN tipo='ABONO' AND monto > 0 THEN monto END),0) AS abonos "
              "FROM movimientos_credito WHERE cliente_id=?", (cid,))
     kpi_grid([
-        ("Saldo pendiente", money(r["saldo"]), "red" if r["saldo"] > 0.005 else "green"),
+        kpi_saldo(r["saldo"]),
         ("Cuota quincenal", money(r["cuota_quincenal"]), "blue"),
         ("Total comprado", money(tot["cargos"]), "amber"),
         ("Total abonado", money(tot["abonos"]), "green"),
@@ -1378,10 +1559,26 @@ def page_cuenta(cid):
             st.caption("⚠️ Sin la «Dirección pública de la app» (Configuración) el mensaje lleva solo el código, sin enlace.")
 
     png_ec = estado_cuenta_png(cid)
-    boton_enviar_imagen(png_ec, f"estado_cuenta_{cid}.png", texto_estado_cuenta(cid), r["telefono"],
+    txt_ec = texto_estado_cuenta(cid)
+    boton_enviar_imagen(png_ec, f"estado_cuenta_{cid}.png", txt_ec, r["telefono"],
                         "📲 Enviar estado de cuenta con imagen")
-    boton_whatsapp(texto_estado_cuenta(cid), r["telefono"], "💬 Solo texto, directo al chat del cliente",
+    boton_whatsapp(txt_ec, r["telefono"], "💬 Solo texto, directo al chat del cliente",
                    primary=False)
+    if r["saldo"] < -0.005:
+        with st.container(border=True):
+            st.markdown(f"**💚 Este cliente tiene {money(-r['saldo'])} a favor.**")
+            st.caption("Se descuenta solo de su próxima compra a crédito. Si prefieres devolverle el dinero, "
+                       "regístralo aquí y la cuenta queda en cero.")
+            d1, d2 = st.columns([2, 1])
+            met_dev = d1.selectbox("Cómo se le devolvió", METODOS, key=f"dev_met_{cid}")
+            if d2.button("↩️ Registrar devolución", key=f"dev_{cid}"):
+                try:
+                    monto_dev = devolver_saldo_favor(cid, met_dev)
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    flash(f"Devolución de {money(monto_dev)} registrada. La cuenta quedó en cero.")
+                    st.rerun()
     with st.expander("🔗 Código y enlaces para el cliente", expanded=True):
         bloque_enlace_cliente(cid, r)
     with st.expander("🧾 Ver imagen del estado de cuenta"):
@@ -1392,7 +1589,7 @@ def page_cuenta(cid):
     b.button("🛍️ Nuevo pedido a crédito", on_click=ir_a_pedido, args=(cid,), key="cu_vt")
 
     st.markdown("##### Historial de la cuenta")
-    mov = q("SELECT fecha, tipo, monto, descripcion FROM movimientos_credito "
+    mov = q("SELECT id, fecha, tipo, monto, descripcion, pedido_id FROM movimientos_credito "
             "WHERE cliente_id=? ORDER BY fecha, id", (cid,))
     if not mov:
         st.info("Esta cuenta todavía no tiene movimientos.")
@@ -1402,13 +1599,34 @@ def page_cuenta(cid):
             saldo += m["monto"] if m["tipo"] == "CARGO" else -m["monto"]
             filas.append({
                 "Fecha": fecha_larga(m["fecha"]),
-                "Movimiento": "🔴 Compra" if m["tipo"] == "CARGO" else "🟢 Abono",
+                "Movimiento": etiqueta_mov(m),
                 "Detalle": m["descripcion"],
-                "Cargo": money(m["monto"]) if m["tipo"] == "CARGO" else "",
-                "Abono": money(m["monto"]) if m["tipo"] == "ABONO" else "",
-                "Saldo": money(saldo),
+                "Cargo": money(abs(m["monto"])) if es_cargo(m) else "",
+                "Abono": "" if es_cargo(m) else money(m["monto"]),
+                "Saldo": saldo_txt(saldo),
             })
         st.dataframe(pd.DataFrame(filas[::-1]), hide_index=True)
+
+        corregibles = [m for m in mov if not m["pedido_id"]][::-1]
+        if corregibles:
+            with st.expander("🗑️ Corregir un movimiento (abono o cargo registrado por error)"):
+                st.caption("Puedes borrar abonos, devoluciones y cargos manuales. El recibo del abono también se "
+                           "borra. Los cargos de un pedido se quitan cancelando el pedido.")
+                etq = {m["id"]: f"{fecha_corta(m['fecha'])} · {etiqueta_mov(m)} · {m['descripcion']} · "
+                                f"{money(abs(m['monto']))}" for m in corregibles}
+                sel_m = st.selectbox("Movimiento", list(etq), format_func=etq.get, index=None,
+                                     placeholder="Selecciona…", key=f"corr_sel_{cid}")
+                if sel_m and st.checkbox("Confirmo que quiero borrarlo", key=f"corr_conf_{cid}"):
+                    if st.button("Borrar movimiento", key=f"corr_btn_{cid}"):
+                        try:
+                            pago_borrado = eliminar_movimiento(sel_m)
+                        except ValueError as e:
+                            st.error(str(e))
+                        else:
+                            if pago_borrado and st.session_state.get("ultimo_pago") == pago_borrado:
+                                st.session_state["ultimo_pago"] = None
+                            flash("Movimiento borrado. El saldo se recalculó.")
+                            st.rerun()
 
     peds = q("SELECT id, fecha, estado, forma_pago, total FROM pedidos WHERE cliente_id=? ORDER BY id DESC", (cid,))
     if peds:
@@ -1522,6 +1740,10 @@ def form_nuevo_pedido():
                 c2.button("🗑️", key=f"pedrm_{i}", on_click=quitar_ped, args=(i,))
             total = sum(it["precio"] * it["cant"] for it in items)
             kpi_grid([("Total del pedido", money(total), "blue")])
+            falt = faltantes_stock(items)
+            if falt:
+                st.warning(f"⚠️ Stock insuficiente: {texto_faltantes(falt)}. Puedes guardar igual si lo vas "
+                           "a pedir al proveedor; el stock no bajará de 0.")
             metodo = st.selectbox("Método de pago", METODOS, key="ped_metodo") if not credito else None
             nota = st.text_input("Nota (opcional)", key="ped_nota")
             ya = st.checkbox("Entregar de inmediato (venta directa)", key="ped_ya")
@@ -1541,8 +1763,11 @@ def form_nuevo_pedido():
                         st.session_state["ped_open"] = False
                         for k in ("ped_nota", "ped_libre_n"):
                             st.session_state.pop(k, None)
+                        aviso = (f" ⚠️ Faltaba stock de: {texto_faltantes(falt)}. Revisa el inventario."
+                                 if falt and (forma == "Crédito" or ya) else "")
                         flash(f"Pedido #{pid} guardado" + (" y entregado." if ya else ".")
-                              + (" El monto ya se sumó al saldo del cliente." if forma == "Crédito" else ""))
+                              + (" El monto ya se sumó al saldo del cliente." if forma == "Crédito" else "")
+                              + aviso, "warning" if aviso else "success")
                         st.rerun()
 
 
@@ -1588,7 +1813,8 @@ def page_pedidos():
             if p["estado"] != "Cancelado":
                 e1, e2 = st.columns(2)
                 e1.link_button("📲 Enviar comprobante", wa_link(p["telefono"], texto_pedido(p["id"])))
-                with e2.popover("🧾 Ver comprobante"):
+                # Interruptor en vez de popover: el comprobante (imagen + PDF) solo se genera al abrirlo
+                if e2.toggle("🧾 Ver comprobante", key=f"tcomp_{p['id']}"):
                     mostrar_comprobante_pedido(p["id"], f"l{p['id']}")
                 panel_fotos_pedido(p)
             if p["estado"] in ACTIVOS and p["forma_pago"] == "Por definir":
@@ -1615,24 +1841,33 @@ def page_pedidos():
                     st.rerun()
                 c3, c4 = st.columns(2)
                 if c3.button("✅ Entregar", key=f"ent_{p['id']}", type="primary"):
+                    # El de contado descuenta stock al entregar: se avisa si no alcanzaba
+                    falt = [] if p["forma_pago"] == "Crédito" else faltantes_stock(
+                        [{"pid": i["producto_id"], "cant": i["cantidad"]}
+                         for i in q("SELECT producto_id, cantidad FROM pedido_items WHERE pedido_id=?", (p["id"],))])
                     try:
                         entregar_pedido(p["id"])
                     except ValueError as e:
                         st.error(str(e))
                     else:
                         st.session_state["ultimo_pedido"] = p["id"]
+                        aviso = (f" ⚠️ El stock no alcanzaba para: {texto_faltantes(falt)}; quedó en 0. "
+                                 "Revisa el inventario." if falt else "")
                         flash(f"Pedido #{p['id']} entregado. " + (
                             "El monto ya estaba en la cuenta del cliente." if p["forma_pago"] == "Crédito"
-                            else "Venta de contado registrada."))
+                            else "Venta de contado registrada.") + aviso, "warning" if aviso else "success")
                         st.rerun()
                 if c4.button("Cancelar pedido", key=f"can_{p['id']}"):
                     try:
-                        cancelar_pedido(p["id"])
+                        saldo_final = cancelar_pedido(p["id"])
                     except ValueError as e:
                         st.error(str(e))
                     else:
+                        favor = (f" El cliente quedó con {money(-saldo_final)} a favor (lo ves en su expediente)."
+                                 if p["cargado"] and saldo_final is not None and saldo_final < -0.005 else "")
                         flash(f"Pedido #{p['id']} cancelado." + (
-                            " Se quitó de la cuenta del cliente y se devolvió el stock." if p["cargado"] else ""))
+                            " Se quitó de la cuenta del cliente y se devolvió el stock." if p["cargado"] else "")
+                              + favor)
                         st.rerun()
 
 
@@ -1730,11 +1965,14 @@ def page_abonos():
         r = resumen_clientes(ini, fin, cid)[0]
         saldo, cuota = float(r["saldo"]), float(r["cuota_quincenal"])
         kpi_grid([
-            ("Saldo actual", money(saldo), "red" if saldo > 0.005 else "green"),
+            kpi_saldo(saldo, "Saldo actual"),
             ("Cuota quincenal", money(cuota), "blue"),
             ("Abonado esta quincena", money(r["abonado_q"]), "green" if r["abonado_q"] > 0 else "amber"),
         ])
-        if saldo <= 0.005:
+        if saldo < -0.005:
+            st.info(f"Este cliente tiene {money(-saldo)} a favor: se descuenta solo de su próxima compra a "
+                    "crédito. Si se lo devuelves, regístralo en su expediente (Clientes).")
+        elif saldo <= 0.005:
             st.success("Este cliente está al día, no tiene saldo pendiente.")
         else:
             liquidar = st.toggle("Liquidar saldo completo", key=f"liq_{cid}")
@@ -1850,10 +2088,13 @@ def page_inventario():
                     flash(f"Producto «{nombre.strip()}» agregado.")
                     st.rerun()
 
-    prods = q("SELECT * FROM productos ORDER BY nombre COLLATE NOCASE")
+    # Sin la columna imagen: las imágenes se leen aparte, solo las que se muestran, y quedan en caché
+    prods = q("SELECT id, nombre, categoria, precio, stock, visible, costo FROM productos "
+              "ORDER BY nombre COLLATE NOCASE")
     if not prods:
         st.info("Tu inventario está vacío. Agrega tu primer producto.")
         return
+    mapa = mapa_imagenes()
     kpi_grid([("Productos", len(prods), "blue"),
               ("Unidades en stock", sum(p["stock"] for p in prods), "green"),
               ("Valor del inventario", money(sum(p["stock"] * p["precio"] for p in prods)), "amber"),
@@ -1870,11 +2111,12 @@ def page_inventario():
             continue
         with st.container(border=True):
             ci, cd = st.columns([1, 4])
-            imgs = imagenes_producto(p)
-            if imgs:
-                ci.image(imgs[0][1], width=90)
-                if len(imgs) > 1:
-                    ci.caption(f"📷 {len(imgs)} fotos")
+            refs = mapa.get(p["id"], [])
+            portada = imagen_producto(p["id"], refs[0]) if refs else None
+            if portada:
+                ci.image(portada, width=90)
+                if len(refs) > 1:
+                    ci.caption(f"📷 {len(refs)} fotos")
             else:
                 ci.markdown('<div class="noimg">🛍️</div>', unsafe_allow_html=True)
             tono = "red" if p["stock"] <= 0 else ("amber" if p["stock"] <= 2 else "green")
@@ -1887,7 +2129,9 @@ def page_inventario():
                 f'<div><small>Ganancia</small><b>{h(money(p["precio"] - (p["costo"] or 0)))}</b></div>'
                 f'<div><small>Categoría</small><b>{h(p["categoria"] or "—")}</b></div></div>'),
                 unsafe_allow_html=True)
-            with st.expander("✏️ Editar"):
+            # Interruptor en vez de expander: el formulario y sus imágenes solo se cargan al abrirlo
+            if st.toggle("✏️ Editar", key=f"tedit_{p['id']}"):
+                imgs = imagenes_producto(p["id"], mapa)
                 with st.form(f"edit_prod_{p['id']}"):
                     n = st.text_input("Nombre", p["nombre"])
                     cg = st.text_input("Categoría", p["categoria"] or "")
@@ -1945,8 +2189,9 @@ def page_reportes():
     cobrado = abonos_rango(ini, fin) + _suma("SELECT SUM(total) FROM ventas_contado "
                                              "WHERE date(fecha) BETWEEN ? AND ?", ini, fin)
     resultado = ventas - compras - gastos
-    por_cobrar = float(q1("SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
-                          "FROM movimientos_credito")[0])
+    # Solo suma a quien debe: los saldos a favor no restan de lo que hay por cobrar
+    por_cobrar = float(q1("SELECT COALESCE(SUM(s),0) FROM (SELECT SUM(CASE WHEN tipo='CARGO' THEN monto "
+                          "ELSE -monto END) AS s FROM movimientos_credito GROUP BY cliente_id) WHERE s > 0.005")[0])
     kpi_grid([
         ("Ventas del mes", money(ventas), "blue"),
         ("Cobrado (contado + abonos)", money(cobrado), "green"),
@@ -2046,7 +2291,9 @@ def logo_circ_uri():
 
 def cat_cambiar(pid, delta, maximo):
     carro = st.session_state.setdefault("cat_cart", {})
-    nuevo = max(0, min(carro.get(pid, 0) + delta, maximo))
+    nuevo = max(0, carro.get(pid, 0) + delta)
+    if delta > 0:  # el tope solo limita al sumar (si el stock bajó, «➖» resta de uno en uno)
+        nuevo = min(nuevo, maximo)
     if nuevo:
         carro[pid] = nuevo
     else:
@@ -2077,11 +2324,15 @@ CSS_PUBLICO = """<style>
 def catalogo_contenido(nombre_cliente=None, cliente_id=None):
     if nombre_cliente:
         st.session_state.setdefault("cat_nombre", nombre_cliente)
-    prods = q("SELECT id, nombre, categoria, precio, stock, imagen FROM productos WHERE visible=1")
+    prods = q("SELECT id, nombre, categoria, precio, stock FROM productos WHERE visible=1")
     pmap = {p["id"]: p for p in prods}
+    mapa = mapa_imagenes()
     carro = st.session_state.setdefault("cat_cart", {})
     carro = {k: v for k, v in carro.items() if k in pmap}
     st.session_state["cat_cart"] = carro
+    aviso = st.session_state.pop("cat_aviso", None)
+    if aviso:
+        st.warning(aviso)
 
     conf = st.session_state.get("cat_confirmado")
     if conf and cliente_id and conf[0] == cliente_id:
@@ -2125,6 +2376,18 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
                 if st.button("✅ Confirmar mi pedido", type="primary", key="cat_confirmar"):
                     its = [{"pid": k, "nombre": pmap[k]["nombre"], "precio": float(pmap[k]["precio"]), "cant": v}
                            for k, v in carro.items()]
+                    falt = faltantes_stock(its)
+                    if falt:  # el stock cambió mientras armaba el pedido: se ajusta el carrito
+                        for fpid, _, _, disp in falt:
+                            if disp > 0:
+                                carro[fpid] = disp
+                            else:
+                                carro.pop(fpid, None)
+                        st.session_state["cat_aviso"] = (
+                            "Algunos productos ya no tienen suficiente stock y ajustamos tu pedido: "
+                            + ", ".join(f"{n} (quedan {d})" for _, n, _, d in falt)
+                            + ". Revísalo y vuelve a confirmar.")
+                        st.rerun()
                     npid = crear_pedido(cliente_id, "Por definir", None, its,
                                         "Desde el catálogo" + (f" · {nota.strip()}" if nota.strip() else ""), False)
                     st.session_state["cat_cart"] = {}
@@ -2166,12 +2429,13 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
             cols = st.columns(2)
             for col, p in zip(cols, items[i:i + 2]):
                 with col, st.container(border=True):
-                    imgs = imagenes_producto(p)
-                    if imgs:
-                        st.image(imgs[0][1], use_container_width=True)
-                        if len(imgs) > 1:
-                            with st.popover(f"📷 Ver {len(imgs)} fotos", use_container_width=True):
-                                for _, data in imgs:
+                    refs = mapa.get(p["id"], [])
+                    portada = imagen_producto(p["id"], refs[0]) if refs else None
+                    if portada:
+                        st.image(portada, use_container_width=True)
+                        if len(refs) > 1:
+                            with st.popover(f"📷 Ver {len(refs)} fotos", use_container_width=True):
+                                for _, data in imagenes_producto(p["id"], mapa):
                                     st.image(data, use_container_width=True)
                     else:
                         st.markdown('<div class="noimg">🛍️</div>', unsafe_allow_html=True)
@@ -2438,17 +2702,19 @@ def portal_cliente(cid, con_salir=True, cabecera=True):
     r = resumen_clientes(ini, fin, cid)[0]
     saldo, cuota = float(r["saldo"]), float(r["cuota_quincenal"])
     primer = r["nombre"].split()[0]
-    tot = q1("SELECT COALESCE(SUM(CASE WHEN tipo='ABONO' THEN monto END),0) AS abonos "
+    tot = q1("SELECT COALESCE(SUM(CASE WHEN tipo='ABONO' AND monto > 0 THEN monto END),0) AS abonos "
              "FROM movimientos_credito WHERE cliente_id=?", (cid,))
 
     st.markdown(f'<div class="pt-hello">Hola, {h(primer)} 👋</div>', unsafe_allow_html=True)
     kpi_grid([
-        ("Saldo pendiente", money(saldo), "red" if saldo > 0.005 else "green"),
+        kpi_saldo(saldo),
         ("Tu cuota quincenal", money(cuota), "blue"),
         ("Total que has abonado", money(tot["abonos"]), "green"),
     ])
     corte = proximo_corte(hoy)
-    if saldo <= 0.005:
+    if saldo < -0.005:
+        st.success(f"💚 Tienes {money(-saldo)} a favor. Se descuenta de tu próxima compra.")
+    elif saldo <= 0.005:
         st.success("🎉 ¡Estás al día! No tienes saldo pendiente.")
     elif r["abonado_q"] > 0:
         st.success(f"✅ Ya abonaste {money(r['abonado_q'])} en esta quincena. ¡Gracias! "
@@ -2482,9 +2748,9 @@ def portal_cliente(cid, con_salir=True, cabecera=True):
             for m in mov:
                 acum += m["monto"] if m["tipo"] == "CARGO" else -m["monto"]
                 filas.append({"Fecha": fecha_corta(m["fecha"]),
-                              "Movimiento": "🔴 Compra" if m["tipo"] == "CARGO" else "🟢 Abono",
+                              "Movimiento": etiqueta_mov(m),
                               "Detalle": m["descripcion"],
-                              "Monto": money(m["monto"]), "Saldo": money(acum)})
+                              "Monto": money(abs(m["monto"])), "Saldo": saldo_txt(acum)})
             st.dataframe(pd.DataFrame(filas[::-1]), hide_index=True)
         if saldo > 0.005 and CFG["whatsapp_negocio"]:
             with st.expander("💵 Avisar que ya hice un pago"):
@@ -2511,12 +2777,17 @@ def portal_cliente(cid, con_salir=True, cabecera=True):
                   "ORDER BY fecha DESC, id DESC LIMIT 30", (cid,))
         if not pagos:
             st.info("Cuando hagas un abono, aquí aparecerá tu recibo.")
-        for pg in pagos:
-            with st.expander(f"🧾 {recibo_num(pg['id'])} · {fecha_corta(pg['fecha'])} · {money(pg['monto'])}"):
-                png = comprobante_png(datos_recibo(pg["id"]))
+        else:
+            # Se genera solo el recibo elegido (antes se dibujaban todos en cada carga)
+            etq = {pg["id"]: f"🧾 {recibo_num(pg['id'])} · {fecha_corta(pg['fecha'])} · {money(pg['monto'])}"
+                   for pg in pagos}
+            sel_r = st.selectbox("Elige un recibo", list(etq), format_func=etq.get, key="pt_recibo")
+            datos = datos_recibo(sel_r) if sel_r else None
+            if datos:
+                png = comprobante_png(datos)
                 st.image(png)
-                st.download_button("⬇️ Descargar recibo", png, f"{recibo_num(pg['id'])}.png", "image/png",
-                                   key=f"pt_dl_{pg['id']}")
+                st.download_button("⬇️ Descargar recibo", png, f"{recibo_num(sel_r)}.png", "image/png",
+                                   key=f"pt_dl_{sel_r}")
 
     with t_cat:
         catalogo_contenido(nombre_cliente=r["nombre"], cliente_id=cid)
@@ -2567,8 +2838,13 @@ def page_config():
     bloque_enlace_catalogo("cfg")
     st.markdown("##### Respaldo")
     st.caption("Descarga una copia de toda tu información (clientes, créditos, pedidos, compras, gastos e inventario).")
-    st.download_button("⬇️ Descargar respaldo (.db)", copia_consistente_db(),
-                       f"respaldo_{ahora().strftime('%Y%m%d_%H%M')}.db", "application/octet-stream")
+    # La copia se prepara solo al pedirla (antes se copiaba toda la base cada vez que se abría esta página)
+    if st.button("📦 Preparar respaldo", key="prep_resp"):
+        st.session_state["respaldo_db"] = (f"respaldo_{ahora().strftime('%Y%m%d_%H%M')}.db",
+                                           copia_consistente_db())
+    if st.session_state.get("respaldo_db"):
+        nombre_r, datos_r = st.session_state["respaldo_db"]
+        st.download_button("⬇️ Descargar respaldo (.db)", datos_r, nombre_r, "application/octet-stream")
     seccion_respaldos_github()
 
 
@@ -2833,7 +3109,7 @@ def main():
 
     if "flash" in st.session_state:
         kind, msg = st.session_state.pop("flash")
-        (st.success if kind == "success" else st.error)(msg)
+        {"success": st.success, "warning": st.warning}.get(kind, st.error)(msg)
     RUTAS[st.session_state["nav"]]()
 
 

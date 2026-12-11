@@ -4,6 +4,7 @@ Clientes · Pedidos · Compras · Abonos · Cobros · Gastos · Inventario · Re
 Streamlit + SQLite.   Ejecutar:  streamlit run compulsivas.py
 """
 import base64
+import unicodedata
 import os
 import subprocess
 import hashlib
@@ -2267,10 +2268,220 @@ def page_gastos():
 
 
 # ── Inventario ──────────────────────────────────────────────────
+# ── Importar productos desde Excel / CSV ────────────────────────
+COLUMNAS_IMPORT = [("Nombre", "nombre"), ("Categoría", "categoria"), ("Precio de venta", "precio"),
+                   ("Costo", "costo"), ("Stock", "stock"), ("Tallas", "tallas"), ("Colores", "colores"),
+                   ("Mostrar en catálogo", "visible")]
+SINONIMOS = {
+    "nombre": {"nombre", "producto", "articulo", "descripcion", "nombre del producto", "item"},
+    "categoria": {"categoria", "tipo", "linea", "familia"},
+    "precio": {"precio", "precio de venta", "precio venta", "venta", "pvp", "precio publico"},
+    "costo": {"costo", "precio de costo", "precio costo", "costo unitario", "compra"},
+    "stock": {"stock", "cantidad", "existencia", "existencias", "inventario", "unidades", "disponible"},
+    "tallas": {"talla", "tallas", "size", "medida", "medidas"},
+    "colores": {"color", "colores", "colour"},
+    "visible": {"mostrar en catalogo", "visible", "mostrar", "catalogo", "publicar"},
+}
+MAX_FILAS_IMPORT = 2000
+
+
+def _norm(t):
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", t.strip().lower())
+
+
+def numero(v, defecto=0.0):
+    """Lee precios como «₡12,500», «12.500», «12 500,50» o «$10.5»; vacío → defecto; ilegible → None."""
+    if v is None or (isinstance(v, float) and v != v):
+        return defecto
+    if isinstance(v, (int, float)):
+        return float(v)
+    t = re.sub(r"[^\d,.\-]", "", str(v))
+    if not t or t in "-.,":
+        return defecto if not str(v).strip() else None  # vacío → defecto; texto sin números → ilegible
+    if "," in t and "." in t:
+        dec = "," if t.rfind(",") > t.rfind(".") else "."
+        mil = "." if dec == "," else ","
+        t = t.replace(mil, "").replace(dec, ".")
+    elif "," in t:
+        t = t.replace(",", "") if re.fullmatch(r"-?\d{1,3}(,\d{3})+", t) else t.replace(",", ".")
+    elif "." in t and re.fullmatch(r"-?\d{1,3}(\.\d{3})+", t):
+        t = t.replace(".", "")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def leer_productos(archivo):
+    """Lee un .xlsx o .csv y devuelve (filas, avisos). Cada fila: dict con nombre, categoria, precio, costo,
+    stock, tallas, colores, visible y «error» (texto o None)."""
+    nombre_arch = (getattr(archivo, "name", "") or "").lower()
+    if getattr(archivo, "size", 0) > 5 * 1024 * 1024:
+        raise ValueError("El archivo pesa más de 5 MB.")
+    try:
+        if nombre_arch.endswith(".csv"):
+            crudo = archivo.getvalue() if hasattr(archivo, "getvalue") else archivo.read()
+            texto = crudo.decode("utf-8-sig", errors="replace")
+            df = pd.read_csv(io.StringIO(texto), sep=None, engine="python", dtype=object)
+        else:
+            df = pd.read_excel(archivo, dtype=object)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError("No se pudo leer el archivo. Usa la plantilla (Excel .xlsx o CSV).") from e
+    if len(df) > MAX_FILAS_IMPORT:
+        raise ValueError(f"El archivo tiene más de {MAX_FILAS_IMPORT} filas. Divídelo en partes.")
+    mapa = {}
+    for col in df.columns:
+        n = _norm(col)
+        for clave, sins in SINONIMOS.items():
+            if n in sins and clave not in mapa:
+                mapa[clave] = col
+    if "nombre" not in mapa:
+        raise ValueError("No encontré la columna «Nombre». Usa la plantilla para no equivocarte.")
+    avisos = [f"No encontré la columna «{etq}»: se usará el valor por defecto."
+              for etq, clave in COLUMNAS_IMPORT if clave not in mapa and clave in ("precio", "stock")]
+    filas, vistos = [], set()
+    for _, r in df.iterrows():
+        def val(k):
+            return r[mapa[k]] if k in mapa else None
+        nom = str(val("nombre") or "").strip()
+        if not nom or nom.lower() == "nan":
+            continue
+        precio, costo, stock = numero(val("precio")), numero(val("costo")), numero(val("stock"))
+        error = None
+        if precio is None or costo is None or stock is None:
+            error = "Un número no se entiende (precio, costo o stock)."
+        elif precio < 0 or costo < 0 or stock < 0:
+            error = "No puede haber números negativos."
+        elif _norm(nom) in vistos:
+            error = "Nombre repetido dentro del archivo."
+        vistos.add(_norm(nom))
+        vis = _norm(val("visible"))
+        filas.append({"nombre": nom[:120], "categoria": str(val("categoria") or "").replace("nan", "").strip()[:60],
+                      "precio": precio or 0.0, "costo": costo or 0.0, "stock": int(stock or 0),
+                      "tallas": str(val("tallas") or "").replace("nan", "").strip(),
+                      "colores": str(val("colores") or "").replace("nan", "").strip(),
+                      "visible": 0 if vis in ("no", "n", "0", "false", "oculto") else 1, "error": error})
+    return filas, avisos
+
+
+def importar_productos(filas, actualizar):
+    """Guarda las filas sin error. Devuelve (nuevos, actualizados, omitidos)."""
+    nuevos = actualizados = omitidos = 0
+    with tx() as c:
+        for f in filas:
+            if f["error"]:
+                omitidos += 1
+                continue
+            ya = c.execute("SELECT id FROM productos WHERE lower(trim(nombre))=?", (f["nombre"].lower(),)).fetchone()
+            if ya and not actualizar:
+                omitidos += 1
+                continue
+            if ya:
+                pid = ya["id"]
+                c.execute("UPDATE productos SET categoria=COALESCE(NULLIF(?, ''), categoria), precio=?, costo=?, "
+                          "visible=? WHERE id=?", (f["categoria"], f["precio"], f["costo"], f["visible"], pid))
+                if not c.execute("SELECT 1 FROM producto_variantes WHERE producto_id=?", (pid,)).fetchone() \
+                        and not (f["tallas"] or f["colores"]):
+                    c.execute("UPDATE productos SET stock=? WHERE id=?", (f["stock"], pid))
+                actualizados += 1
+            else:
+                pid = c.execute("INSERT INTO productos(nombre, categoria, precio, stock, visible, costo) "
+                                "VALUES (?,?,?,?,?,?)", (f["nombre"], f["categoria"], f["precio"], f["stock"],
+                                                         f["visible"], f["costo"])).lastrowid
+                nuevos += 1
+            if f["tallas"] or f["colores"]:
+                existentes = {(r["talla"].lower(), r["color"].lower()) for r in
+                              c.execute("SELECT talla, color FROM producto_variantes WHERE producto_id=?", (pid,))}
+                for t, col in combinaciones(f["tallas"], f["colores"]):
+                    if (t.lower(), col.lower()) not in existentes:
+                        c.execute("INSERT INTO producto_variantes(producto_id, talla, color, stock) VALUES (?,?,?,?)",
+                                  (pid, t, col, f["stock"]))
+                sync_stock(c, pid)
+    return nuevos, actualizados, omitidos
+
+
+def plantilla_productos_xlsx():
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Productos"
+    ws.append([etq for etq, _ in COLUMNAS_IMPORT])
+    ws.append(["Blusa floral", "Ropa", 12500, 7000, 3, "S, M, L", "Negro, Rojo", "Sí"])
+    ws.append(["Bolso mediano", "Accesorios", 18000, 11000, 5, "", "", "Sí"])
+    for celda in ws[1]:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = PatternFill("solid", fgColor="EA4A9A")
+    for col, ancho in zip("ABCDEFGH", (28, 16, 16, 12, 10, 16, 18, 20)):
+        ws.column_dimensions[col].width = ancho
+    nota = wb.create_sheet("Instrucciones")
+    for linea in ("Borra las 2 filas de ejemplo y escribe tus productos, una por fila.",
+                  "Solo «Nombre» es obligatorio. Precio y costo van sin símbolos (12500).",
+                  "Si llenas Tallas y/o Colores (separados por coma), se crean todas las combinaciones y "
+                  "«Stock» es el stock de CADA combinación.",
+                  "«Mostrar en catálogo»: Sí o No.",
+                  "Las fotos no se importan: súbelas luego en Inventario → Editar."):
+        nota.append([linea])
+    nota.column_dimensions["A"].width = 110
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def seccion_importar_productos():
+    st.caption("Sube tu lista en Excel (.xlsx) o CSV. Sirve para pasar tu catálogo de Treinta u otro programa: "
+               "copia sus datos a la plantilla. Las fotos se suben después, producto por producto.")
+    try:
+        plantilla = plantilla_productos_xlsx()
+        st.download_button("⬇️ Descargar plantilla de Excel", plantilla, "plantilla_productos.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="imp_plantilla")
+    except ImportError:
+        csv = ",".join(etq for etq, _ in COLUMNAS_IMPORT) + "\nBlusa floral,Ropa,12500,7000,3,\"S, M, L\",\"Negro, Rojo\",Sí\n"
+        st.download_button("⬇️ Descargar plantilla (CSV)", csv.encode("utf-8-sig"), "plantilla_productos.csv",
+                           "text/csv", key="imp_plantilla")
+    arch = st.file_uploader("Archivo con tus productos", type=["xlsx", "csv"], key="imp_archivo")
+    if not arch:
+        return
+    try:
+        filas, avisos = leer_productos(arch)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    for a in avisos:
+        st.warning(a)
+    if not filas:
+        st.info("No encontré productos en el archivo.")
+        return
+    existentes = {r["n"] for r in q("SELECT lower(trim(nombre)) AS n FROM productos")}
+    buenas = [f for f in filas if not f["error"]]
+    nuevos = [f for f in buenas if f["nombre"].lower() not in existentes]
+    repetidos = [f for f in buenas if f["nombre"].lower() in existentes]
+    malas = [f for f in filas if f["error"]]
+    kpi_grid([("Productos nuevos", len(nuevos), "green"), ("Ya existen", len(repetidos), "amber"),
+              ("Con error", len(malas), "red" if malas else "green")])
+    st.dataframe(pd.DataFrame([{
+        "Estado": f["error"] or ("Ya existe" if f["nombre"].lower() in existentes else "Nuevo"),
+        "Nombre": f["nombre"], "Categoría": f["categoria"], "Precio": money(f["precio"]),
+        "Costo": money(f["costo"]), "Stock": f["stock"], "Tallas": f["tallas"], "Colores": f["colores"]}
+        for f in filas]), hide_index=True)
+    actualizar = False
+    if repetidos:
+        actualizar = st.radio("Los productos que ya existen (mismo nombre)",
+                              ["Omitirlos", "Actualizar su precio, costo y stock"], key="imp_modo") != "Omitirlos"
+    pendientes = len(nuevos) + (len(repetidos) if actualizar else 0)
+    if st.button(f"✅ Importar {pendientes} producto(s)", type="primary", key="imp_ok", disabled=pendientes == 0):
+        n, a, o = importar_productos(filas, actualizar)
+        flash(f"Importación lista: {n} nuevos, {a} actualizados" + (f", {o} omitidos." if o else "."))
+        st.rerun()
+
+
 def page_inventario():
     titulo("Inventario", "Catálogo de productos y stock disponible")
     with st.expander("🔗 Enlace del catálogo para tus clientes"):
         bloque_enlace_catalogo("inv")
+    with st.expander("📥 Importar productos desde Excel o CSV"):
+        seccion_importar_productos()
     with st.expander("➕ Nuevo producto"):
         with st.form("nuevo_prod", clear_on_submit=True):
             nombre = st.text_input("Nombre")

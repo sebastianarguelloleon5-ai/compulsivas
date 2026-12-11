@@ -1577,6 +1577,134 @@ def page_inicio():
 
 
 
+# ── Exportar a Excel (.xlsx real: números, formato ₡, filtros, anchos, totales) ──
+def _celda_segura(v):
+    return v
+
+
+def excel_bytes(hojas):
+    """hojas: lista de dicts {nombre, filas (lista de dict), dinero (cols en ₡), totales (cols a sumar), enteros}.
+    Devuelve los bytes de un .xlsx con encabezado rosa, fila congelada, filtro, anchos y fila de totales."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    wb.remove(wb.active)
+    fino = Side(style="thin", color="F3C4DC")
+    for h_ in hojas:
+        ws = wb.create_sheet(re.sub(r"[\/*?:\[\]]", "", h_["nombre"])[:31] or "Hoja")
+        filas = h_["filas"]
+        cols = list(filas[0].keys()) if filas else list(h_.get("columnas", ["Sin datos"]))
+        dinero, totales = set(h_.get("dinero", ())), set(h_.get("totales", ()))
+        ws.append(cols)
+        for c in ws[1]:
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor="EA4A9A")
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for f in filas:
+            ws.append([f.get(k) for k in cols])
+            for c in ws[ws.max_row]:  # un texto como «=2+2» se guarda como texto, nunca como fórmula
+                if isinstance(c.value, str) and c.value[:1] in ("=", "+", "-", "@"):
+                    c.data_type = "s"
+        n = len(filas)
+        for j, k in enumerate(cols, 1):
+            letra = get_column_letter(j)
+            largo = max([len(str(k))] + [len(str(f.get(k) if f.get(k) is not None else "")) for f in filas[:300]])
+            ws.column_dimensions[letra].width = min(max(11, largo + 3), 50)
+            for i in range(2, n + 2):
+                celda = ws.cell(row=i, column=j)
+                celda.border = Border(bottom=fino)
+                if k in dinero:
+                    celda.number_format = '"₡"#,##0'
+                elif isinstance(celda.value, float) and celda.value.is_integer():
+                    celda.value = int(celda.value)
+                if i % 2 == 1:
+                    celda.fill = PatternFill("solid", fgColor="FFF5FA")
+        if n and totales:
+            fila_t = n + 2
+            ws.cell(row=fila_t, column=1, value="TOTAL").font = Font(bold=True)
+            for j, k in enumerate(cols, 1):
+                if k in totales:
+                    letra = get_column_letter(j)
+                    c = ws.cell(row=fila_t, column=j, value=f"=SUM({letra}2:{letra}{n + 1})")
+                    c.font = Font(bold=True)
+                    c.fill = PatternFill("solid", fgColor="FCE0EE")
+                    c.number_format = '"₡"#,##0' if k in dinero else "#,##0"
+        ws.freeze_panes = "A2"
+        if n:
+            ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{n + 1}"
+        ws.sheet_view.showGridLines = False
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def boton_excel(etiqueta, hojas, nombre_archivo, key):
+    """Botón de descarga que arma el Excel solo si la persona lo pide (no en cada recarga)."""
+    if st.toggle(f"Preparar {etiqueta}", key=f"{key}_prep"):
+        try:
+            st.download_button(f"⬇️ {etiqueta} (Excel)", excel_bytes(hojas), nombre_archivo, XLSX_MIME, key=key)
+        except ImportError:
+            st.error("Falta instalar «openpyxl» para exportar a Excel.")
+
+
+def hojas_del_mes(ini, fin):
+    p = (ini.isoformat(), fin.isoformat())
+    def filas(sql):
+        return [dict(r) for r in q(sql, p)]
+    return [
+        {"nombre": "Movimientos de crédito", "dinero": ["Monto"], "totales": ["Monto"], "filas": [
+            {"Fecha": fecha_corta(r["fecha"]), "Cliente": r["cliente"], "Tipo": r["tipo"],
+             "Monto": r["monto"], "Detalle": r["descripcion"]} for r in filas(
+                "SELECT m.fecha, c.nombre AS cliente, m.tipo, m.monto, m.descripcion FROM movimientos_credito m "
+                "JOIN clientes c ON c.id=m.cliente_id WHERE date(m.fecha) BETWEEN ? AND ? ORDER BY m.fecha")]},
+        {"nombre": "Ventas de contado", "dinero": ["Total"], "totales": ["Total"], "filas": [
+            {"Fecha": fecha_corta(r["fecha"]), "Total": r["total"], "Método": r["metodo"], "Detalle": r["detalle"]}
+            for r in filas("SELECT fecha, total, metodo, detalle FROM ventas_contado "
+                           "WHERE date(fecha) BETWEEN ? AND ? ORDER BY fecha")]},
+        {"nombre": "Compras", "dinero": ["Monto"], "totales": ["Monto"], "filas": [
+            {"Fecha": fecha_corta(r["fecha"]), "Proveedor": r["proveedor"], "Descripción": r["descripcion"],
+             "Monto": r["monto"], "Método": r["metodo"]}
+            for r in filas("SELECT fecha, proveedor, descripcion, monto, metodo FROM compras "
+                           "WHERE date(fecha) BETWEEN ? AND ? ORDER BY fecha")]},
+        {"nombre": "Gastos", "dinero": ["Monto"], "totales": ["Monto"], "filas": [
+            {"Fecha": fecha_corta(r["fecha"]), "Categoría": r["categoria"], "Descripción": r["descripcion"],
+             "Monto": r["monto"], "Método": r["metodo"]}
+            for r in filas("SELECT fecha, categoria, descripcion, monto, metodo FROM gastos "
+                           "WHERE date(fecha) BETWEEN ? AND ? ORDER BY fecha")]},
+    ]
+
+
+def hoja_inventario():
+    filas = []
+    for r in q("SELECT id, nombre, categoria, precio, costo, stock, visible FROM productos ORDER BY nombre"):
+        vs = variantes(r["id"])
+        filas.append({"Producto": r["nombre"], "Categoría": r["categoria"], "Precio": r["precio"],
+                      "Costo": r["costo"], "Ganancia": r["precio"] - r["costo"], "Stock": r["stock"],
+                      "Valor a costo": r["costo"] * r["stock"],
+                      "Variantes": "; ".join(f"{etiqueta_variante(v)}: {v['stock']}" for v in vs),
+                      "En catálogo": "Sí" if r["visible"] else "No"})
+    return {"nombre": "Inventario", "filas": filas, "dinero": ["Precio", "Costo", "Ganancia", "Valor a costo"],
+            "totales": ["Stock", "Valor a costo"]}
+
+
+def hoja_clientes():
+    ini_q, fin_q = quincena(ahora().date())[:2]
+    filas = [{"Cliente": r["nombre"], "Teléfono": r["telefono"] or "", "Cuota quincenal": r["cuota_quincenal"],
+              "Saldo": r["saldo"], "Abonado esta quincena": r["abonado_q"],
+              "Último abono": fecha_corta(r["ultimo_abono"]) if r["ultimo_abono"] else ""}
+             for r in sorted(resumen_clientes(ini_q, fin_q), key=lambda x: x["nombre"].lower())]
+    return {"nombre": "Clientes", "filas": filas, "dinero": ["Cuota quincenal", "Saldo", "Abonado esta quincena"],
+            "totales": ["Saldo", "Abonado esta quincena"]}
+
+
 # ── Cobros ──────────────────────────────────────────────────────
 def page_cobros():
     hoy = ahora().date()
@@ -1649,8 +1777,14 @@ def page_cobros():
                 "Último abono": fecha_corta(r["ultimo_abono"])}
                 for r in sorted(con_saldo, key=lambda x: -x["saldo"])])
             st.dataframe(df, hide_index=True, use_container_width=True)
-            st.download_button("⬇️ Descargar lista (CSV)", df.to_csv(index=False).encode("utf-8-sig"),
-                               f"clientes_que_deben_{hoy:%Y_%m_%d}.csv", "text/csv", key="dl_deben")
+            boton_excel("lista de quienes deben", [{
+                "nombre": "Clientes que deben", "dinero": ["Debe", "Cuota"], "totales": ["Debe"],
+                "filas": [{"Cliente": r["nombre"], "Teléfono": r["telefono"] or "", "Debe": r["saldo"],
+                           "Cuota": r["cuota_quincenal"],
+                           "Quincena actual": "Pagó" if r["abonado_q"] > 0 else "No ha pagado",
+                           "Último abono": fecha_corta(r["ultimo_abono"]) if r["ultimo_abono"] else ""}
+                          for r in sorted(con_saldo, key=lambda x: -x["saldo"])]}],
+                f"clientes_que_deben_{hoy:%Y_%m_%d}.xlsx", "dl_deben")
 
     with t_cero:
         if not sin_deuda:
@@ -2682,22 +2816,10 @@ def page_reportes():
         else:
             st.caption("Nadie tiene saldo pendiente.")
 
-    st.markdown("##### Exportar datos del mes (CSV)")
-    p = (ini.isoformat(), fin.isoformat())
-    exportes = {
-        "Movimientos de crédito": ("SELECT m.fecha, c.nombre AS cliente, m.tipo, m.monto, m.descripcion "
-                                   "FROM movimientos_credito m JOIN clientes c ON c.id=m.cliente_id "
-                                   "WHERE date(m.fecha) BETWEEN ? AND ? ORDER BY m.fecha"),
-        "Ventas de contado": "SELECT fecha, total, metodo, detalle FROM ventas_contado WHERE date(fecha) BETWEEN ? AND ?",
-        "Compras": "SELECT fecha, proveedor, descripcion, monto, metodo FROM compras WHERE date(fecha) BETWEEN ? AND ?",
-        "Gastos": "SELECT fecha, categoria, descripcion, monto, metodo FROM gastos WHERE date(fecha) BETWEEN ? AND ?",
-    }
-    cols = st.columns(len(exportes))
-    for col, (nombre, sql) in zip(cols, exportes.items()):
-        df = pd.DataFrame([dict(r) for r in q(sql, p)])
-        col.download_button(f"⬇️ {nombre}", df.to_csv(index=False).encode("utf-8-sig"),
-                            f"{nombre.lower().replace(' ', '_')}_{ini:%Y_%m}.csv", "text/csv",
-                            key=f"exp_{nombre}")
+    st.markdown("##### Exportar a Excel")
+    boton_excel(f"reporte de {ini:%Y-%m} (4 hojas)", hojas_del_mes(ini, fin), f"reporte_{ini:%Y_%m}.xlsx", "exp_mes")
+    boton_excel("clientes con saldos", [hoja_clientes()], f"clientes_{hoy:%Y_%m_%d}.xlsx", "exp_clientes")
+    boton_excel("inventario", [hoja_inventario()], f"inventario_{hoy:%Y_%m_%d}.xlsx", "exp_inv")
 
 
 # ── Catálogo público (el enlace que se envía a los clientes) ────

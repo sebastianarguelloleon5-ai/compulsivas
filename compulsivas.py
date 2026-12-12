@@ -4451,7 +4451,7 @@ def _responder_uno(pregunta):
                  "ORDER BY c.nombre COLLATE NOCASE")
         return (f"**{len(rows)} cliente(s)** no tienen ningún pedido registrado (algunos solo traen su saldo inicial importado):",
                 [{"Cliente": r["nombre"], "Teléfono": r["telefono"] or ""} for r in rows[:80]], "Clientes")
-    if (tiene("quienes abonaron", "quien abono", "quienes me pagaron", "quienes pagaron", "quien pago", "quienes han abonado", "quienes han pagado") ) and not tiene("quincena"):
+    if (tiene("quienes abonaron", "quienes abonos", "quien abonos", "quienes abonado", "quien abono", "quienes me pagaron", "quienes pagaron", "quien pago", "quienes han abonado", "quienes han pagado") ) and not tiene("quincena"):
         ini, fin, et = _periodo(t, hoy)
         rows = q("SELECT c.nombre, SUM(m.monto) t, COUNT(*) n FROM movimientos_credito m JOIN clientes c ON c.id=m.cliente_id "
                  "WHERE m.tipo='ABONO' AND m.monto>0 AND date(m.fecha) BETWEEN ? AND ? GROUP BY c.id ORDER BY t DESC", (ini.isoformat(), fin.isoformat()))

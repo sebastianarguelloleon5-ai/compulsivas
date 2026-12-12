@@ -109,3 +109,20 @@ Para reconstruir en un servidor nuevo: repite los pasos 1 a 4 usando **la misma 
   (DigitalOcean Spaces); avísame y lo preparamos.
 - Con los años, el historial del repositorio de respaldos crece (Git conserva los archivos
   antiguos aunque se borren). Si algún día pesa demasiado, se puede reiniciar el historial.
+
+## Asistente (chat con Claude) — opcional
+
+El menú **Asistente** es un chat donde puedes preguntar sobre tu negocio («¿quién no ha pagado esta quincena?»,
+«¿cuánto debe Ana?», «¿cómo registro un abono?»). Solo **consulta**: no registra ni cambia nada.
+
+Para activarlo:
+1. Crea una cuenta en <https://console.anthropic.com>, agrega saldo (con pocos dólares alcanza para muchísimas
+   preguntas) y crea una **API key**. Es de pago por uso, aparte de tu plan de Claude.
+2. En el servidor: `sudo nano /etc/compulsivas/compulsivas.env` y agrega la línea
+   `COMPULSIVAS_ANTHROPIC_KEY=sk-ant-...` (quita el `#` de la línea de ejemplo). Guarda con Ctrl+O, Enter, Ctrl+X.
+3. Reinicia: `sudo systemctl restart compulsivas`.
+4. El asistente solo responde si el panel tiene **PIN**. Tiene un límite de 60 preguntas por día (cámbialo con
+   `COMPULSIVAS_ASISTENTE_LIMITE_DIA`).
+
+Privacidad: para responder, la app envía a Claude (Anthropic) solo los datos que cada pregunta necesita
+(por ejemplo, la lista de clientes que deben). Nunca envía el PIN, la clave de respaldos ni los códigos de acceso de los clientes.

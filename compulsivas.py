@@ -4187,6 +4187,24 @@ FAQ = [
     ({"costo", "ganancia", "privado", "margen"}, {"costo", "ganancia", "privado", "margen", "precio"},
      "**Costo y ganancia:** en **Inventario** cada producto tiene *Precio de costo* (privado: el cliente nunca lo ve). "
      "La ganancia por producto es precio − costo.", "Inventario"),
+    ({"gasto", "gastos"}, {"registro", "registrar", "agregar", "anotar", "anoto", "hago", "hacer", "apunto", "apuntar", "agrego"},
+     "**Registrar un gasto:** entra a **Gastos**, escribe la fecha, la categoría (transporte, empaques, publicidad…), la descripción, "
+     "el monto y cómo lo pagaste, y toca guardar. Aparece en los reportes del mes y en el flujo de caja.", "Gastos"),
+    ({"compra", "compras", "mercaderia", "proveedor"}, {"registro", "registrar", "agregar", "anotar", "anoto", "hago", "hacer", "apunto", "agrego"},
+     "**Registrar una compra:** entra a **Compras**, elige el proveedor, escribe el monto, el método de pago y la descripción. "
+     "Si compraste producto, puedes sumar las unidades al stock del producto (los que tienen tallas/colores se ajustan en Inventario → Editar).", "Compras"),
+    ({"cuota", "cuotas"}, {"calcula", "calcular", "calcula", "funciona", "define", "pongo", "poner", "cambiar", "cambio", "editar"},
+     "**Cuota quincenal:** es lo que cada clienta se compromete a abonar por quincena. La defines al crear o editar el cliente en **Clientes**. "
+     "En **Cobros** se compara con lo abonado en la quincena actual para saber quién no ha pagado. Lo que falta por cobrar de una clienta es "
+     "el menor entre su cuota (menos lo ya abonado) y su saldo.", "Clientes"),
+    ({"ganancia", "margen", "utilidad"}, {"calcula", "calcular", "calcula", "funciona", "sale"},
+     "**Ganancia:** por producto es precio − costo. En Reportes, la ganancia estimada del periodo es lo vendido menos el costo de lo vendido "
+     "(usa el costo actual de cada producto) y se descuentan los gastos. Los productos sin costo no restan nada, por eso conviene ponerles su costo.", "Reportes"),
+    ({"saldo", "favor"}, {"significa", "es", "quiere", "sirve"},
+     "**Saldo a favor:** es cuando una clienta ha pagado más de lo que debe. Se muestra como saldo negativo y se descuenta de su próxima compra a crédito.", "Clientes"),
+    ({"corte", "cortes", "quincena"}, {"significa", "funciona", "es", "calcula"},
+     "**Corte y quincena:** los cortes son los días **1 y 16** de cada mes. Una quincena va del 1 al 15 y del 16 al fin de mes; "
+     "en Cobros se revisa quién abonó dentro de la quincena actual.", "Cobros"),
     ({"whatsapp", "wasap", "mensaje", "recordatorio"}, {"whatsapp", "wasap", "enviar", "mensaje", "recordatorio", "recordar"},
      "**WhatsApp:** llena el *WhatsApp del negocio* en Configuración. Los botones de enviar (comprobantes, estado de cuenta, código, "
      "recordatorios) abren WhatsApp con el mensaje listo. Desde el celular se puede compartir la imagen; en computadora se abre "
@@ -4218,7 +4236,8 @@ ACCIONES = {"compras", "compra", "compre", "comprado", "compramos", "gastos", "g
             "cuanto", "cuantos", "mes", "pasado", "este", "esta", "semana", "quincena", "hoy", "ayer", "hecho", "pague",
             "pagado", "total", "dame", "muestra", "todas", "todos", "hemos", "algun", "alguna", "sobre", "ano", "anterior",
             "proveedor", "categoria", "registros", "registrado", "registrados", "cuales", "fueron", "fue", "mas", "menos",
-            "mayor", "principal", "principales", "donde", "en", "que", "cual", "contra", "comparar", "compara", "comparame"}
+            "mayor", "principal", "principales", "donde", "en", "que", "cual", "contra", "comparar", "compara", "comparame",
+            "pasada", "pasadas", "pasados", "hice", "hizo", "hicimos", "tengo", "tuve", "vendi", "vendido", "pague", "pagamos", "envios"}
 
 
 def _tokens_libres(t):
@@ -4290,6 +4309,7 @@ SINONIMOS_PREGUNTA = [
     (r"\b(plata|lana|billete|pisto|cash)\b", "dinero"),
     (r"\b(cuantos hay de|cuantas hay de|cuanto hay de|cuantos quedan de|cuantas quedan de|que tengo de)\b", "stock de"),
     (r"\b(salio|salieron|sacamos|despachamos|despache)\b", "vendi"),
+    (r"\b(pague|pagamos) (de|en|por)\b", "gaste en"),
     (r"\b(cuanto me falta|cuanto falta|cuanto me adeudan)\b", "cuanto me deben"),
     (r"\b(egresos|salidas de dinero)\b", "gastos"),
     (r"\b(sobrante|saldos? positivos?)\b", "saldo a favor"),
@@ -4395,6 +4415,39 @@ def _responder_uno(pregunta):
         return f"**{len(n0)} cliente(s)** están al día, sin deuda.", None, None
     if tiene("cuantos clientes", "total de clientes", "numero de clientes"):
         return (f"Tienes **{len(filas)} clientes** registrados; **{len(con_saldo)}** tienen deuda y **{len(filas) - len(con_saldo)}** están al día.", None, "Clientes")
+
+    # —— unidades totales / proveedores / cuenta SINPE / cómo voy / agenda del día
+    if tiene("unidades") and tiene("cuantas", "cuantos", "total", "tengo", "hay") and not tiene("vendi", "vendidas", "vendido"):
+        r = q1("SELECT COUNT(*) n, COALESCE(SUM(stock),0) u FROM productos")
+        return f"Tienes **{r['u']} unidades** en stock repartidas en **{r['n']} productos**.", None, "Inventario"
+    if re.search(r"\bproveedor(es)?\b", t) and not re.search(r"\bproveedor(es)? (de|a) \w+", t) and not tiene("compras de", "compre a", "le debo"):
+        rows = q("SELECT proveedor, COUNT(*) n, SUM(monto) tot, MAX(fecha) ult FROM compras WHERE COALESCE(proveedor,'')<>'' GROUP BY proveedor ORDER BY tot DESC")
+        return ((f"Has comprado a **{len(rows)} proveedor(es)**:", [{"Proveedor": r["proveedor"], "Compras": r["n"], "Total": money(r["tot"]), "Última": fecha_corta(r["ult"])} for r in rows[:60]], "Compras")
+                if rows else ("Todavía no hay compras con proveedor registradas.", None, "Compras"))
+    if tiene("cuenta sinpe", "numero sinpe", "numero de sinpe", "sinpe del negocio", "cuenta bancaria", "cuenta del negocio", "numero del negocio", "cual es mi whatsapp", "mi whatsapp"):
+        d = herr_info_negocio({})
+        return (f"**WhatsApp del negocio:** {d['whatsapp_negocio']}. Si guardaste datos de pago, los ves en **Configuración**. "
+                "(Por seguridad no muestro claves ni el PIN.)", None, "Configuración")
+    if tiene("como voy", "como me va", "como me fue", "como nos fue", "como nos va", "como te fue", "cuanto dinero tengo", "cuanta plata tengo", "cuanto tengo hoy", "dinero hoy"):
+        ini, fin, et = _periodo(t, hoy)
+        if et == "este mes" and tiene("hoy", "dinero hoy", "tengo hoy"):
+            ini, fin, et = hoy, hoy, "hoy"
+        v, a_, c_, g_ = ventas_rango(ini, fin), abonos_rango(ini, fin), compras_rango(ini, fin), gastos_rango(ini, fin)
+        cont = _suma("SELECT SUM(total) FROM ventas_contado WHERE date(fecha) BETWEEN ? AND ?", ini, fin)
+        return (f"**{et.capitalize()}** ({_fd(ini)} al {_fd(fin)}):\n\n- Ventas: **{money(v)}**\n- Abonos recibidos: **{money(a_)}**\n"
+                f"- Entró en efectivo/SINPE (contado + abonos): **{money(cont + a_)}**\n- Compras: {money(c_)}\n- Gastos: {money(g_)}\n"
+                f"- Queda (entró − compras − gastos): **{money(cont + a_ - c_ - g_)}**", None, "Reportes")
+    if tiene("que debo hacer", "que hago hoy", "que tengo que hacer", "que tengo pendiente", "pendientes de hoy", "agenda", "tareas de hoy", "que me falta hacer"):
+        sin = [r for r in filas if r["saldo"] > 0.005 and r["abonado_q"] <= 0]
+        ped = q1("SELECT COUNT(*) n FROM pedidos WHERE estado NOT IN ('Entregado','Cancelado')")["n"]
+        ago = q1("SELECT COUNT(*) n FROM productos WHERE stock<=0")["n"]
+        sc = q1("SELECT COUNT(*) n FROM productos WHERE COALESCE(costo,0)<=0")["n"]
+        lineas = [f"- Cobrar a **{len(sin)}** clienta(s) que aún no abonan esta quincena (debes **{money(sum(r['saldo'] for r in sin))}**).",
+                  f"- Revisar **{ped}** pedido(s) pendiente(s).", f"- **{ago}** producto(s) agotado(s) por reponer.",
+                  f"- **{sc}** producto(s) sin costo (ponles el costo para que la ganancia sea real)."]
+        return "**Tu lista para hoy:**\n\n" + "\n".join(lineas), None, "Cobros"
+    if tiene("a quien le toca pagar", "quien le toca pagar", "a quien le toca", "quien toca cobrar", "a quien cobro", "a quien debo cobrar", "a quien le debo cobrar"):
+        return _responder_uno("quienes no han pagado esta quincena")
 
     # —— comparaciones ("compara las ventas con el mes pasado", "vendí más que el mes pasado")
     if tiene("compar", "versus", " vs ", "mejor que", "peor que", "mas que el mes", "menos que el mes", "diferencia con", "subio", "bajo respecto", "crecio", "cayo"):
@@ -4552,10 +4605,12 @@ def _responder_uno(pregunta):
     # unidades vendidas de un producto en particular
     if tiene("vendi", "vendimos", "vendido", "vendidas", "vendidos", "salido") and not tiene("mas vendido"):
         toks_v = [w for w in re.findall(r"[a-z0-9]+", t) if len(w) >= 4 and w not in PALABRAS_VACIAS and w not in
-                  {"vendi", "vendimos", "vendido", "vendidas", "vendidos", "cuantas", "cuantos", "salido", "este", "esta", "mes", "ayer", "semana", "hoy", "pasado", "quincena"}
+                  {"vendi", "vendimos", "vendido", "vendidas", "vendidos", "cuantas", "cuantos", "salido", "este", "esta", "mes", "ayer", "semana", "hoy", "pasado", "pasada", "quincena", "mio", "mias", "tengo", "hemos"}
                   and w not in MESES_ES]
         if toks_v:
             ini, fin, et = _periodo(t, hoy)
+            if not re.search(r"\b(hoy|ayer|semana|quincena|mes|ano|dias|\d{1,2}/\d{1,2})\b", t) and not any(m_ in t for m_ in MESES_ES):
+                ini, fin, et = date(2000, 1, 1), hoy, "todo el tiempo"
             its = _items_vendidos(ini, fin, [w[:-1] if w.endswith("s") and len(w) > 4 else w for w in toks_v])
             if its:
                 return (f"En **{et}** se vendieron **{sum(r['cantidad'] for r in its)} unidad(es)** que coinciden con «{' '.join(toks_v)}», "

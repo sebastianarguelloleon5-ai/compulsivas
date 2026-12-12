@@ -4242,6 +4242,19 @@ def responder_local(pregunta):
     if re.fullmatch(r"\s*(hola|buenas|buenos dias|buenas tardes|buenas noches|hey|que tal|gracias|muchas gracias)\W*", t):
         return ("¡Hola! 😊 Pregúntame lo que quieras sobre tus clientes, cobros, ventas, inventario o cómo usar la app.", None, None)
 
+    if tiene("que sabes", "que puedes", "que haces", "que sabe hacer", "en que me puedes ayudar", "como te uso", "como funciona el asistente", "ayuda") and \
+            not tiene("como registro", "como hago"):
+        return ("Puedo responder, con los datos de tu app, sobre:\n\n"
+                "- **Cobros y clientes:** quién debe y cuánto, quién no ha pagado la quincena, clientes atrasados, el saldo, la cuota y el "
+                "teléfono de un cliente, sus últimos movimientos, mejores clientes, saldos a favor, cuándo es el próximo corte.\n"
+                "- **Ventas y dinero:** ventas, abonos, compras y gastos de hoy, ayer, la semana, la quincena, el mes o un mes específico; "
+                "ganancia estimada, flujo de caja, pagos por SINPE o efectivo, ticket promedio.\n"
+                "- **Inventario:** datos completos, productos agotados o con poco stock, precio y stock de un producto, valor del inventario, "
+                "por categoría, productos sin costo, más vendidos.\n"
+                "- **Pedidos, compras y gastos:** pendientes, por estado, los últimos, y filtros como «gastos de transporte» o «compras a Moda Express».\n"
+                "- **Cómo usar la app:** registrar abonos y pedidos, enviar códigos, importar y exportar Excel, respaldos, PIN, catálogo, fotos, tallas y colores.\n\n"
+                "Si me preguntas algo que no encaja con eso, busco tus palabras en todos los datos. Solo consulto: no registro ni cambio nada.", None, None)
+
     es_como = bool(re.match(r"\s*(como|donde|que es|para que|que significa|se puede|puedo)\b", t))
     if es_como:
         r = _faq(t)

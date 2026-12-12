@@ -464,7 +464,7 @@ def _suma(sql, ini, fin):
 
 def ventas_rango(ini, fin):
     cred = _suma("SELECT SUM(monto) FROM movimientos_credito WHERE tipo='CARGO' "
-                 "AND date(fecha) BETWEEN ? AND ?", ini, fin)
+                 "AND descripcion NOT LIKE 'Saldo inicial%' AND date(fecha) BETWEEN ? AND ?", ini, fin)
     cont = _suma("SELECT SUM(total) FROM ventas_contado WHERE date(fecha) BETWEEN ? AND ?", ini, fin)
     return cred + cont
 
@@ -1802,12 +1802,142 @@ def page_cobros():
                 f'<span class="badge green">{h(etq)}</span></div>'), unsafe_allow_html=True)
 
 
+# ── Importar clientes con su saldo (Excel / CSV) ────────────────
+COLUMNAS_CLIENTES = [("Nombre", "nombre"), ("Teléfono", "telefono"), ("Saldo", "saldo"),
+                     ("Cuota quincenal", "cuota")]
+SINONIMOS_CLIENTES = {
+    "nombre": {"nombre", "cliente", "nombre completo", "nombre del cliente"},
+    "telefono": {"telefono", "tel", "celular", "whatsapp", "numero", "movil"},
+    "saldo": {"saldo", "deuda", "credito", "debe", "por cobrar", "saldo pendiente", "ultimo saldo", "monto"},
+    "cuota": {"cuota", "cuota quincenal", "cuota pactada"},
+}
+
+
+def leer_clientes(archivo):
+    """Lee .xlsx/.csv con clientes y saldos. Devuelve (filas, avisos); cada fila trae «estado»:
+    «Nuevo», «Ya existe» (mismo teléfono en la app o repetido en el archivo) o un error."""
+    nombre_arch = (getattr(archivo, "name", "") or "").lower()
+    if getattr(archivo, "size", 0) > 5 * 1024 * 1024:
+        raise ValueError("El archivo pesa más de 5 MB.")
+    try:
+        if nombre_arch.endswith(".csv"):
+            crudo = archivo.getvalue() if hasattr(archivo, "getvalue") else archivo.read()
+            df = pd.read_csv(io.StringIO(crudo.decode("utf-8-sig", errors="replace")), sep=None,
+                             engine="python", dtype=object)
+        else:
+            df = pd.read_excel(archivo, dtype=object)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError("No se pudo leer el archivo. Usa la plantilla (Excel .xlsx o CSV).") from e
+    if len(df) > MAX_FILAS_IMPORT:
+        raise ValueError(f"El archivo tiene más de {MAX_FILAS_IMPORT} filas. Divídelo en partes.")
+    mapa = {}
+    for col in df.columns:
+        n = _norm(col)
+        for clave, sins in SINONIMOS_CLIENTES.items():
+            if n in sins and clave not in mapa:
+                mapa[clave] = col
+    if "nombre" not in mapa:
+        raise ValueError("No encontré la columna «Nombre». Usa la plantilla para no equivocarte.")
+    avisos = [f"No encontré la columna «{etq}»: se dejará en blanco o en cero."
+              for etq, clave in COLUMNAS_CLIENTES if clave not in mapa]
+    existentes = {tel_normal(r["telefono"]) for r in q("SELECT telefono FROM clientes") if tel_normal(r["telefono"])}
+    vistos, filas = set(), []
+    for _, r in df.iterrows():
+        def val(k):
+            return r[mapa[k]] if k in mapa else None
+        nom = re.sub(r"[^\w\s.\-'ÁÉÍÓÚÜÑáéíóúüñ]", "", str(val("nombre") or "")).strip()
+        if not nom or nom.lower() in ("nan", "total"):
+            continue
+        tel_crudo = re.sub(r"\.0$", "", str(val("telefono") or "").replace("nan", "")).strip()
+        tel = tel_normal(tel_crudo)
+        saldo, cuota = numero(val("saldo")), numero(val("cuota"))
+        estado = "Nuevo"
+        if saldo is None or cuota is None or saldo < 0 or cuota < 0:
+            estado = "Error: saldo o cuota no válidos"
+        elif tel and len(tel) < 8:
+            estado = "Error: teléfono incompleto"
+        elif tel and (tel in existentes or tel in vistos):
+            estado = "Ya existe (mismo teléfono)"
+        elif not tel and q1("SELECT 1 FROM clientes WHERE lower(trim(nombre))=?", (nom.lower(),)):
+            estado = "Ya existe (mismo nombre)"
+        if tel:
+            vistos.add(tel)
+        filas.append({"nombre": nom[:120], "telefono": tel, "saldo": saldo or 0.0, "cuota": cuota or 0.0,
+                      "estado": estado})
+    return filas, avisos
+
+
+def importar_clientes(filas, nota="Saldo inicial (importado)"):
+    """Crea cada cliente «Nuevo» y le anota su saldo como cargo inicial (no cuenta como venta del mes).
+    Devuelve (clientes creados, suma de saldos)."""
+    n, total = 0, 0.0
+    f = ahora().strftime(FMT)
+    with tx() as c:
+        for r in filas:
+            if r["estado"] != "Nuevo":
+                continue
+            if r["telefono"] and cliente_con_telefono(r["telefono"]):
+                continue
+            cid = c.execute("INSERT INTO clientes(nombre, telefono, cuota_quincenal, creado) VALUES (?,?,?,?)",
+                            (r["nombre"], r["telefono"], r["cuota"], f)).lastrowid
+            if r["saldo"] > 0:
+                c.execute("INSERT INTO movimientos_credito(cliente_id, fecha, tipo, monto, descripcion) "
+                          "VALUES (?,?,?,?,?)", (cid, f, "CARGO", r["saldo"], nota))
+                total += r["saldo"]
+            n += 1
+    return n, total
+
+
+def plantilla_clientes_xlsx(filas=None):
+    return excel_bytes([{"nombre": "Clientes", "dinero": ["Saldo", "Cuota quincenal"],
+                         "filas": filas or [{"Nombre": "Ana Pérez", "Teléfono": "88887777", "Saldo": 25000,
+                                             "Cuota quincenal": 5000}]}])
+
+
+def seccion_importar_clientes():
+    st.caption("Sube un Excel (.xlsx) o CSV con Nombre, Teléfono y Saldo (lo que te debe hoy). Cada cliente se crea "
+               "con su saldo inicial; si el teléfono ya existe, se omite (así no se duplica nada). "
+               "La cuota quincenal es opcional.")
+    try:
+        st.download_button("⬇️ Descargar plantilla", plantilla_clientes_xlsx(), "plantilla_clientes.xlsx",
+                           XLSX_MIME, key="impc_plantilla")
+    except ImportError:
+        st.error("Falta instalar «openpyxl».")
+    arch = st.file_uploader("Archivo con tus clientes", type=["xlsx", "csv"], key="impc_archivo")
+    if not arch:
+        return
+    try:
+        filas, avisos = leer_clientes(arch)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    for a in avisos:
+        st.warning(a)
+    if not filas:
+        st.info("No encontré clientes en el archivo.")
+        return
+    nuevos = [f for f in filas if f["estado"] == "Nuevo"]
+    malas = [f for f in filas if f["estado"].startswith("Error")]
+    kpi_grid([("Clientes nuevos", len(nuevos), "green"),
+              ("Saldo total a cargar", money(sum(f["saldo"] for f in nuevos)), "blue"),
+              ("Omitidos / con error", len(filas) - len(nuevos), "red" if malas else "amber")])
+    st.dataframe(pd.DataFrame([{"Estado": f["estado"], "Nombre": f["nombre"], "Teléfono": f["telefono"],
+                                "Saldo": money(f["saldo"]), "Cuota": money(f["cuota"])} for f in filas]),
+                 hide_index=True)
+    if st.button(f"✅ Importar {len(nuevos)} cliente(s)", type="primary", key="impc_ok", disabled=not nuevos):
+        n, total = importar_clientes(filas)
+        flash(f"Listo: {n} clientes creados con saldos por {money(total)}.")
+        st.rerun()
+
+
 # ── Clientes y expedientes ──────────────────────────────────────
 def page_clientes():
     if st.session_state.get("cli_sel"):
         return page_cuenta(st.session_state["cli_sel"])
 
     titulo("Clientes y Expedientes", "Una sola cuenta de crédito por cliente")
+    with st.expander("📥 Importar clientes con su saldo (Excel o CSV)"):
+        seccion_importar_clientes()
     with st.expander("➕ Nuevo cliente"):
         with st.form("nuevo_cliente", clear_on_submit=True):
             nombre = st.text_input("Nombre completo")

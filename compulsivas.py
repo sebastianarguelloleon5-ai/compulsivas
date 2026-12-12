@@ -1636,6 +1636,17 @@ def excel_bytes(hojas):
                     c.font = Font(bold=True)
                     c.fill = PatternFill("solid", fgColor="FCE0EE")
                     c.number_format = '"₡"#,##0' if k in dinero else "#,##0"
+        if n and h_.get("sumas_por_tipo"):  # p. ej. cargos y abonos por separado (sumarlos juntos no tiene sentido)
+            col_tipo, col_monto = h_["sumas_por_tipo"]
+            lt, lm = get_column_letter(cols.index(col_tipo) + 1), get_column_letter(cols.index(col_monto) + 1)
+            for k, tipo in enumerate(("CARGO", "ABONO")):
+                fila_t = n + 2 + k
+                ws.cell(row=fila_t, column=1, value=f"TOTAL {tipo}S").font = Font(bold=True)
+                c = ws.cell(row=fila_t, column=cols.index(col_monto) + 1,
+                            value=f'=SUMIF({lt}2:{lt}{n + 1},"{tipo}",{lm}2:{lm}{n + 1})')
+                c.font = Font(bold=True)
+                c.fill = PatternFill("solid", fgColor="FCE0EE")
+                c.number_format = '"₡"#,##0'
         ws.freeze_panes = "A2"
         if n:
             ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{n + 1}"
@@ -1666,7 +1677,7 @@ def hojas_del_mes(ini, fin):
     def filas(sql):
         return [dict(r) for r in q(sql, p)]
     return [
-        {"nombre": "Movimientos de crédito", "dinero": ["Monto"], "totales": ["Monto"], "filas": [
+        {"nombre": "Movimientos de crédito", "dinero": ["Monto"], "sumas_por_tipo": ("Tipo", "Monto"), "filas": [
             {"Fecha": fecha_corta(r["fecha"]), "Cliente": r["cliente"], "Tipo": r["tipo"],
              "Monto": r["monto"], "Detalle": r["descripcion"]} for r in filas(
                 "SELECT m.fecha, c.nombre AS cliente, m.tipo, m.monto, m.descripcion FROM movimientos_credito m "

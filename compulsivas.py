@@ -4324,9 +4324,6 @@ def page_asistente():
     st.session_state.setdefault("asis_msgs", [])
     msgs = st.session_state["asis_msgs"]
     st.caption("Solo consulta: no registra ni cambia nada. Todo se responde dentro de la app, sin enviar tus datos a nadie.")
-    if not msgs:
-        st.markdown("Escribe tu pregunta abajo. Por ejemplo: *¿quién no ha pagado esta quincena?* · *¿cuánto debe Ana?* · "
-                    "*¿cuánto vendí este mes?* · *¿qué productos están agotados?* · *¿cómo registro un abono?*")
     pendiente = None
     for i, m in enumerate(msgs):
         with st.chat_message(m["role"]):

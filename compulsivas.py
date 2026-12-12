@@ -4016,7 +4016,9 @@ PALABRAS_VACIAS = {"de", "la", "el", "los", "las", "del", "que", "cuanto", "cuan
                    "esta", "este", "como", "cual", "quien", "pagado", "pago", "abono", "abonos", "telefono",
                    "pedido", "pedidos", "cliente", "clientes", "ultimo", "ultima", "cuando", "dame", "dime", "muestrame",
                    "profe", "amiga", "amigo", "mama", "prima", "hermana", "gym", "compañera", "cuesta", "precio",
-                   "stock", "vale", "costo", "quedan", "queda", "existencia", "unidades", "tienes", "dame"}
+                   "stock", "vale", "costo", "quedan", "queda", "existencia", "unidades", "tienes", "dame", "datos", "dato",
+                   "inventario", "productos", "producto", "lista", "todos", "todas", "todo", "mostrar", "ver", "mis",
+                   "informacion", "quiero", "necesito", "favor", "porfa", "puedes", "listado", "completo", "tienda", "negocio"}
 
 
 def _fd(d):
@@ -4311,6 +4313,37 @@ def responder_local(pregunta):
                         [{"Producto": pr["nombre"], "Precio": money(pr["precio"]), "Stock": pr["stock"],
                           "Categoría": pr["categoria"] or "—"} for pr in hallados], "Inventario")
 
+    # —— listados generales ("dame los datos del inventario", "lista de clientes", "todos los pedidos"…)
+    if tiene("inventario", "producto", "mercaderia", "articulos", "catalogo", "existencias", "stock"):
+        rows = q("SELECT id, nombre, categoria, precio, costo, stock, visible FROM productos ORDER BY nombre COLLATE NOCASE")
+        if not rows:
+            return "Tu inventario está vacío todavía.", None, "Inventario"
+        unidades = sum(r["stock"] for r in rows)
+        return (f"**Inventario:** {len(rows)} productos, {unidades} unidades. Valor a costo **{money(sum(r['costo'] * r['stock'] for r in rows))}** "
+                f"· a precio de venta **{money(sum(r['precio'] * r['stock'] for r in rows))}**. "
+                f"{sum(1 for r in rows if r['stock'] <= 0)} agotados."
+                + (f" (Muestro los primeros 100 de {len(rows)}.)" if len(rows) > 100 else "")
+                + " Para bajarlo en Excel: Reportes → Exportar a Excel.",
+                [{"Producto": r["nombre"], "Categoría": r["categoria"] or "—", "Precio": money(r["precio"]),
+                  "Costo": money(r["costo"]), "Stock": r["stock"], "En catálogo": "Sí" if r["visible"] else "No"}
+                 for r in rows[:100]], "Inventario")
+    if tiene("cliente", "clientes", "deudores"):
+        orden = sorted(filas, key=lambda r: -r["saldo"])
+        return (f"**Clientes:** {len(filas)} en total; {len(con_saldo)} con deuda por **{money(sum(r['saldo'] for r in con_saldo))}**."
+                + (f" (Muestro los primeros 100 de {len(filas)}.)" if len(filas) > 100 else "")
+                + " Para bajarlo en Excel: Reportes → Exportar a Excel.", _tabla_clientes(orden[:100]), "Clientes")
+    if tiene("pedido", "pedidos", "encargos"):
+        d = herr_pedidos({"limite": 40})
+        if not d["pedidos"]:
+            return "Todavía no hay pedidos registrados.", None, "Pedidos"
+        return ("Los pedidos más recientes:", [{"#": x["pedido"], "Fecha": x["fecha"], "Cliente": x["cliente"], "Estado": x["estado"],
+                                               "Pago": x["pago"], "Total": money(x["total"]), "Artículos": "; ".join(x["articulos"])}
+                                              for x in d["pedidos"]], "Pedidos")
+    if tiene("configuracion", "datos del negocio", "datos de la tienda", "whatsapp del negocio", "direccion publica"):
+        d = herr_info_negocio({})
+        return ("**Datos del negocio:**\n\n" + f"- Nombre: {d['nombre']}\n- WhatsApp: {d['whatsapp_negocio']}\n"
+                f"- Dirección pública de la app: {d['direccion_publica_de_la_app']}\n- PIN configurado: {'sí' if d['tiene_pin'] else 'no'}",
+                None, "Configuración")
     r = _faq(t)
     if r:
         return r[0], None, r[1]

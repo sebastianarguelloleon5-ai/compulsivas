@@ -2766,6 +2766,8 @@ def page_inventario():
     with st.expander("📥 Importar productos desde Excel o CSV"):
         seccion_importar_productos()
     with st.expander("➕ Nuevo producto"):
+        # La cámara solo se enciende si se pide: un interruptor fuera del formulario (así reacciona al instante)
+        cam_nuevo_on = st.toggle("📸 Tomar foto con la cámara", key="tcam_nuevo")
         with st.form("nuevo_prod", clear_on_submit=True):
             nombre = st.text_input("Nombre")
             cat = st.text_input("Categoría", placeholder="Ej: Ropa, Calzado, Accesorios…")
@@ -2773,6 +2775,7 @@ def page_inventario():
             precio = c1.number_input("Precio de venta", min_value=0.0, step=1000.0)
             stock = c2.number_input("Stock disponible", min_value=0, step=1)
             costo = st.number_input("Precio de costo (solo lo ves tú, el cliente nunca lo ve)", min_value=0.0, step=1000.0)
+            cam_nuevo = st.camera_input("Foto con la cámara", key="cam_nuevo") if cam_nuevo_on else None
             fotos = st.file_uploader(f"Imágenes (opcional, hasta {MAX_IMAGENES})", type=["png", "jpg", "jpeg", "webp"],
                                      accept_multiple_files=True)
             st.caption("Tallas y colores (opcional). Si los llenas, el stock se lleva por cada combinación.")
@@ -2787,7 +2790,7 @@ def page_inventario():
                 else:
                     nuevo_id = ex("INSERT INTO productos(nombre, categoria, precio, stock, visible, costo) VALUES (?,?,?,?,?,?)",
                                   (nombre.strip(), cat.strip(), precio, int(stock), int(visible), costo))
-                    guardar_imagenes(nuevo_id, fotos)
+                    guardar_imagenes(nuevo_id, ([cam_nuevo] if cam_nuevo else []) + list(fotos or []))
                     n_var = agregar_variantes(nuevo_id, tallas_n, colores_n, stock_var)
                     flash(f"Producto «{nombre.strip()}» agregado" + (f" con {n_var} variante(s)." if n_var else "."))
                     st.rerun()
@@ -2839,6 +2842,7 @@ def page_inventario():
             # Interruptor en vez de expander: el formulario y sus imágenes solo se cargan al abrirlo
             if st.toggle("✏️ Editar", key=f"tedit_{p['id']}"):
                 imgs = imagenes_producto(p["id"], mapa)
+                cam_on = st.toggle("📸 Tomar foto con la cámara", key=f"tcam_{p['id']}")
                 with st.form(f"edit_prod_{p['id']}"):
                     n = st.text_input("Nombre", p["nombre"])
                     cg = st.text_input("Categoría", p["categoria"] or "")
@@ -2873,8 +2877,10 @@ def page_inventario():
                                 st.image(data, use_container_width=True)
                                 if st.checkbox("Quitar", key=f"rm_{p['id']}_{iid or 'main'}"):
                                     quitar.append(iid)
+                    cam_foto = (st.camera_input("Foto con la cámara", key=f"cam_{p['id']}_{len(imgs)}")
+                                if cam_on else None)
                     nuevas = st.file_uploader("Agregar imágenes", type=["png", "jpg", "jpeg", "webp"],
-                                              accept_multiple_files=True, key=f"img_{p['id']}")
+                                              accept_multiple_files=True, key=f"img_{p['id']}_{len(imgs)}")
                     vis = st.checkbox("Mostrar en el catálogo para clientes", value=bool(p["visible"]),
                                       key=f"vis_{p['id']}")
                     conf = st.checkbox("Confirmo eliminar este producto")
@@ -2899,7 +2905,7 @@ def page_inventario():
                                     ex("UPDATE productos SET imagen=NULL WHERE id=?", (p["id"],))
                                 else:
                                     ex("DELETE FROM producto_imagenes WHERE id=?", (iid,))
-                            guardar_imagenes(p["id"], nuevas)
+                            guardar_imagenes(p["id"], ([cam_foto] if cam_foto else []) + list(nuevas or []))
                             flash("Producto actualizado.")
                             st.rerun()
                     if borrar:

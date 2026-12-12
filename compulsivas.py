@@ -4212,6 +4212,80 @@ FAQ = [
 ]
 
 
+# Guías paso a paso: (palabras que identifican el tema, palabras que identifican la acción, texto, pantalla)
+GUIAS = [
+    ({"credito", "fiado", "fiar"}, {"vendo", "vender", "venta", "ventas", "dar", "doy", "pedido", "cargo", "cargar", "vendele", "vendo"},
+     "**Vender a crédito a una clienta:** opción 1: en **Clientes**, abre su expediente y toca **🛍️ Nuevo pedido a crédito**. "
+     "Opción 2: en **Pedidos → Nuevo pedido** elige *Crédito* y la clienta. Escoge el producto del inventario (y talla/color si tiene), "
+     "la cantidad y toca **➕ Agregar artículo**; repite con otros artículos y toca **✅ Guardar pedido**. "
+     "El total se suma a su cuenta apenas guardas y baja el stock. Después, en **Pedidos**, toca **✅ Entregar** cuando se lo des.", "Pedidos"),
+    ({"inventario", "producto", "articulo", "algo", "mercaderia", "prenda", "ropa"}, {"vendo", "vender", "venta", "vendi"},
+     "**Vender algo del inventario:** todo se hace en **Pedidos → Nuevo pedido**. Elige la forma de pago: *Crédito* (con la clienta; se suma a su cuenta) o *Contado* "
+     "(efectivo, SINPE…; la clienta es opcional). Escoge el producto del inventario (y talla/color), la cantidad, toca **➕ Agregar artículo** y luego **✅ Guardar pedido**. "
+     "El stock baja solo. Si es venta directa, marca *Entregar de inmediato*; si no, toca **✅ Entregar** después. "
+     "También puedes empezar desde el expediente de la clienta con **🛍️ Nuevo pedido a crédito**.", "Pedidos"),
+    ({"contado", "efectivo", "sinpe"}, {"vendo", "vender", "venta", "ventas", "vendi"},
+     "**Vender de contado:** en **Pedidos → Nuevo pedido** elige *Contado*, agrega el artículo del inventario con **➕ Agregar artículo**, "
+     "elige el método de pago (efectivo, SINPE…) y, si te lo pagan en el momento, marca **Entregar de inmediato (venta directa)** y toca **✅ Guardar pedido**. "
+     "Queda como venta y baja el stock. La clienta es opcional.", "Pedidos"),
+    ({"cliente", "clienta", "clientes", "clientas"}, {"agrego", "agregar", "crear", "creo", "nuevo", "nueva", "registro", "registrar", "anadir", "anado", "meter", "inscribir"},
+     "**Agregar una clienta:** en **Clientes** llena el nombre, el teléfono/WhatsApp y la cuota quincenal y toca **Guardar cliente**. "
+     "Si ya debe algo, usa **📥 Importar clientes con su saldo** para cargarla con su deuda inicial (puedes subir muchas a la vez desde Excel).", "Clientes"),
+    ({"cliente", "clienta", "clientes", "clientas", "telefono", "nombre", "cuota"}, {"edito", "editar", "cambio", "cambiar", "corrijo", "corregir", "modifico", "modificar", "actualizar", "actualizo"},
+     "**Editar una clienta (nombre, teléfono, cuota):** en **Clientes** abre su expediente, baja a la parte de edición, cambia los datos y toca **Guardar cambios**.", "Clientes"),
+    ({"cliente", "clienta", "clientes", "clientas"}, {"borro", "borrar", "elimino", "eliminar", "quito", "quitar", "saco", "sacar"},
+     "**Eliminar una clienta:** abre su expediente en **Clientes**, baja al final, marca *Confirmo que quiero eliminar este cliente* y toca **🗑️ Eliminar cliente**. "
+     "Úsalo con cuidado: se borra su historial.", "Clientes"),
+    ({"producto", "articulo", "inventario", "mercaderia", "prenda"}, {"agrego", "agregar", "crear", "creo", "nuevo", "nueva", "registro", "registrar", "anadir", "anado", "subo", "subir"},
+     "**Agregar un producto:** en **Inventario** llena nombre, categoría, precio de venta, stock y precio de costo (privado). Si tiene tallas o colores, escríbelos separados por coma. "
+     "Puedes subir fotos o tomarlas con **📸 Tomar foto con la cámara**. Deja marcado *Mostrar en el catálogo* si quieres que lo vean, y toca **Guardar producto**. "
+     "Para muchos a la vez usa **📥 Importar productos desde Excel o CSV**.", "Inventario"),
+    ({"producto", "articulo", "inventario", "precio", "costo", "stock", "nombre", "categoria"}, {"edito", "editar", "cambio", "cambiar", "corrijo", "corregir", "modifico", "modificar", "ajusto", "ajustar", "actualizar", "actualizo", "subo", "bajo", "subir", "bajar"},
+     "**Editar un producto (precio, costo, stock, nombre, fotos):** en **Inventario** busca el producto y activa **✏️ Editar**. Cambia lo que necesites "
+     "(en *Stock* pones la cantidad real que tienes) y toca **Guardar**. Si tiene tallas/colores, el stock se ajusta por cada combinación.", "Inventario"),
+    ({"producto", "articulo", "inventario"}, {"borro", "borrar", "elimino", "eliminar", "quito", "quitar"},
+     "**Eliminar un producto:** en **Inventario** activa **✏️ Editar** en el producto, marca *Confirmo eliminar este producto* y toca **Eliminar**.", "Inventario"),
+    ({"producto", "articulo", "catalogo", "inventario"}, {"oculto", "ocultar", "esconder", "escondo", "visible", "visibles", "mostrar", "muestro", "quito", "quitar"},
+     "**Ocultar o mostrar un producto en el catálogo:** en **Inventario** activa **✏️ Editar** en el producto y marca o desmarca *Mostrar en el catálogo para clientes*; luego **Guardar**.", "Inventario"),
+    ({"abono", "abonos", "pago", "pagos", "comprobante", "recibo"}, {"anulo", "anular", "borro", "borrar", "elimino", "eliminar", "corrijo", "corregir", "equivoque", "error", "deshacer", "revertir", "quitar"},
+     "**Anular o corregir un abono (o cualquier movimiento):** en **Clientes** abre el expediente de la clienta, en la sección de corrección elige el *Movimiento*, "
+     "marca *Confirmo que quiero borrarlo* y toca **Borrar movimiento**. Después registra el abono correcto si hace falta.", "Clientes"),
+    ({"pedido", "pedidos", "encargo"}, {"cancelo", "cancelar", "anulo", "anular", "borro", "borrar"},
+     "**Cancelar un pedido:** en **Pedidos** busca el pedido y toca **Cancelar pedido**. Si era a crédito, se quita de la cuenta de la clienta y el stock vuelve al inventario.", "Pedidos"),
+    ({"pedido", "pedidos", "encargo"}, {"entrego", "entregar", "entregado", "cierro", "cerrar", "marco", "marcar", "despacho", "despachar"},
+     "**Entregar un pedido:** en **Pedidos** toca **✅ Entregar** en ese pedido. A crédito ya estaba en la cuenta de la clienta; a contado se registra la venta y baja el stock. "
+     "Si vino del portal de la clienta, primero elige *Contado* o *Crédito*.", "Pedidos"),
+    ({"estado", "cuenta", "saldo", "deuda"}, {"mando", "mandar", "envio", "enviar", "comparto", "compartir", "descargo", "descargar", "imprimo", "imprimir", "pasar", "paso"},
+     "**Enviar el estado de cuenta:** en **Clientes** abre el expediente de la clienta; ahí puedes **⬇️ Descargar PNG** del estado de cuenta y enviarlo por WhatsApp, "
+     "o mandarle su *código* para que lo vea ella misma en su portal.", "Clientes"),
+    ({"comprobante", "recibo", "factura"}, {"imprimo", "imprimir", "mando", "mandar", "envio", "enviar", "descargo", "descargar", "saco", "sacar", "genero", "generar", "hago", "hacer"},
+     "**Comprobante de abono:** al registrar un abono sale el recibo abajo. Toca **⬇️ Descargar PNG** (o PDF) para guardarlo, o el botón de WhatsApp para enviarlo con el mensaje listo.", "Abonos"),
+    ({"reporte", "reportes", "resultado", "ganancia", "ventas"}, {"veo", "ver", "reviso", "revisar", "consulto", "consultar", "saco", "sacar", "donde", "miro", "mirar"},
+     "**Ver reportes:** en **Reportes** elige el mes y verás ventas, abonos, compras, gastos y resultado. Ahí mismo puedes bajar el reporte en Excel.", "Reportes"),
+    ({"stock", "inventario", "existencias", "unidades"}, {"ajusto", "ajustar", "actualizo", "actualizar", "cuento", "corrijo", "corregir", "cambio", "cambiar", "repongo", "reponer", "sumo", "sumar"},
+     "**Ajustar el stock:** en **Inventario** activa **✏️ Editar** en el producto, cambia *Stock* a la cantidad real (o la de cada talla/color) y toca **Guardar**.", "Inventario"),
+    ({"respaldo", "respaldos", "backup", "copia"}, {"restauro", "restaurar", "recupero", "recuperar", "vuelvo", "volver", "recuperacion"},
+     "**Restaurar un respaldo:** los respaldos automáticos están cifrados en tu repositorio privado de GitHub. Para restaurar se usa el script del servidor (`restaurar.sh`) con tu clave de cifrado; "
+     "es un paso técnico, así que hazlo con calma y con la guía de `deploy/LEEME.md`.", "Configuración"),
+    ({"cuota", "quincenal"}, {"cambio", "cambiar", "edito", "editar", "pongo", "poner", "modifico", "modificar", "actualizo", "actualizar"},
+     "**Cambiar la cuota de una clienta:** en **Clientes** abre su expediente, cambia *Cuota quincenal* y toca **Guardar cambios**.", "Clientes"),
+    ({"saldo", "inicial", "deuda", "cargo"}, {"agrego", "agregar", "sumo", "sumar", "anoto", "anotar", "registro", "registrar", "cargo", "cargar", "manual"},
+     "**Agregar un cargo manual a la cuenta:** abre el expediente de la clienta en **Clientes**, usa *Agregar a la cuenta* con una descripción y el monto.", "Clientes"),
+    ({"venta", "ventas", "contado", "efectivo"}, {"registro", "registrar", "anoto", "anotar", "hago", "hacer"},
+     "**Registrar una venta de contado:** en **Pedidos → Nuevo pedido** elige *Contado*, agrega los artículos y marca *Entregar de inmediato*.", "Pedidos"),
+]
+
+
+def _guia(t):
+    palabras = set(re.findall(r"[a-z0-9]+", t)) | {_raiz(w) for w in re.findall(r"[a-z0-9]+", t)}
+    mejor, puntos = None, 0
+    for tema, acciones, texto, destino in GUIAS:
+        pt, pa = len(palabras & tema), len(palabras & acciones)
+        if pt >= 1 and pa >= 1 and pt * 2 + pa > puntos:
+            mejor, puntos = (texto, destino), pt * 2 + pa
+    return mejor
+
+
 def _faq(t):
     palabras = set(re.findall(r"[a-z0-9]+", t))
     mejor, puntos = None, 0
@@ -4382,8 +4456,8 @@ def _responder_uno(pregunta):
                 "Si me preguntas algo que no encaja con eso, busco tus palabras en todos los datos. Solo consulto: no registro ni cambio nada.", None, None)
 
     es_como = bool(re.match(r"\s*(como|donde|que es|para que|que significa|se puede|puedo)\b", t))
-    if es_como:
-        r = _faq(t)
+    if es_como or re.match(r"\s*(que hago para|como puedo|como se|me explicas|explicame|ensename|dime como|quiero saber como|necesito saber como|donde)\b", t):
+        r = _guia(t) or _faq(t)
         if r:
             return r[0], None, r[1]
 

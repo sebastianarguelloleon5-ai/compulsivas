@@ -60,6 +60,7 @@ DEFAULTS = {
     "url_publica": "",
     "whatsapp_negocio": "",
     "ubicacion": "",
+    "nombre_admin": "Kimberly",
 }
 # (nombre, icono material) — mismo orden que el menú de la imagen
 PAGES = [("Inicio", "home"), ("Clientes", "group"), ("Pedidos", "assignment"),
@@ -3588,6 +3589,7 @@ def page_config():
                                placeholder="8888-8888")
         ubic = st.text_input("Ubicación (se muestra en el catálogo)", CFG["ubicacion"],
                              placeholder="La Rita de Guápiles")
+        nombre_adm = st.text_input("Tu nombre (el Asistente te saluda con él)", CFG["nombre_admin"], placeholder="Kimberly")
         pin = st.text_input("PIN de acceso nuevo (déjalo vacío para no cambiarlo)", type="password",
                             help="Se guarda cifrado. Usa al menos 6 dígitos.")
         quitar_pin = st.checkbox("Quitar el PIN (la app quedará sin protección)", value=False) if CFG["pin"] else False
@@ -3605,6 +3607,7 @@ def page_config():
                           "pin": "" if quitar_pin else (hash_pin(pin.strip()) if pin.strip() else CFG["pin"]),
                           "url_publica": url_pub.strip().rstrip("/"),
                           "whatsapp_negocio": wa_neg.strip(), "ubicacion": ubic.strip(),
+                          "nombre_admin": nombre_adm.strip()[:30],
                           "lema": lema.strip() or DEFAULTS["lema"]})
                 flash("Configuración guardada.")
                 st.rerun()
@@ -4493,7 +4496,8 @@ def _normalizar_pregunta(pregunta, filas):
     for r in q("SELECT nombre FROM productos"):
         vocab.update(w for w in _norm(r["nombre"]).split() if len(w) >= 5)
     lex = _lexico_app()
-    conocidas = vocab | lex | nombres | PALABRAS_VACIAS | ACCIONES
+    propios = {w for x in (CFG.get("nombre_admin", ""), st.session_state.get("asis_nombre", "")) for w in _norm(x).split()}
+    conocidas = vocab | lex | nombres | PALABRAS_VACIAS | ACCIONES | propios
     candidatas = sorted(vocab | lex)
     out = []
     for w in t.split():
@@ -4530,9 +4534,67 @@ def _responder_uno(pregunta):
     if mt:
         n_top = max(1, min(int(mt.group(1)), 50))
 
-    if t.split() and set(t.split()) <= {"hola", "buenas", "buenos", "dias", "tardes", "noches", "hey", "que", "tal", "como", "estas",
-                                         "gracias", "muchas", "saludos", "buen", "dia"}:
-        return ("¡Hola! 😊 Pregúntame lo que quieras sobre tus clientes, cobros, ventas, inventario o cómo usar la app.", None, None)
+    # —— conversación: saludo por nombre, quién eres, hora, cálculos
+    nombre_usuario = (st.session_state.get("asis_nombre") or CFG.get("nombre_admin") or "").strip()
+    saludo_hora = "¡Buenos días" if ahora().hour < 12 else ("¡Buenas tardes" if ahora().hour < 19 else "¡Buenas noches")
+    m_nom = re.match(r"\s*(?:hola\W+)?(?:yo\s+)?(?:soy|me llamo|mi nombre es|puedes llamarme|llamame)\s+([a-z]{2,20})\b", t)
+    if m_nom and m_nom.group(1) not in {"el", "la", "un", "una", "dueno", "duena", "admin", "administradora", "administrador"}:
+        st.session_state["asis_nombre"] = m_nom.group(1).capitalize()
+        return (f"¡Mucho gusto, **{m_nom.group(1).capitalize()}**! 😊 Desde ahora te llamo así en esta conversación. ¿En qué te ayudo?", None, None)
+    if tiene("como me llamo", "quien soy", "cual es mi nombre", "sabes mi nombre", "sabes como me llamo"):
+        return ((f"Te llamo **{nombre_usuario}**. 😊 Si quieres que use otro nombre, dime «soy …» o cámbialo en Configuración."
+                 if nombre_usuario else "Todavía no sé tu nombre. Dime «soy …» o escríbelo en Configuración."), None, None)
+    if tiene("como te llamas", "quien eres", "cual es tu nombre", "que eres", "eres una ia", "eres un robot", "eres inteligencia artificial", "eres humano", "eres persona"):
+        return (f"Soy el **asistente de {CFG['nombre_negocio']}**. 🤖 Conozco todos los datos de tu app (clientas, cobros, ventas, compras, gastos, inventario) y sé cómo se usa cada pantalla. "
+                "No soy una inteligencia artificial abierta: no uso internet ni mando tus datos a nadie, y por eso solo respondo sobre tu negocio.", None, None)
+    if tiene("como estas", "como te va", "que tal estas", "como andas", "como amaneciste") and len(t.split()) <= 6:
+        return (f"¡Muy bien, gracias por preguntar{', ' + nombre_usuario if nombre_usuario else ''}! 😊 Listo para ayudarte con el negocio. ¿Qué necesitas?", None, None)
+    if re.fullmatch(r"\s*(adios|chao|chau|hasta luego|hasta manana|nos vemos|bye|me voy|ya termine|eso es todo)\W*", t):
+        return (f"¡Hasta luego{', ' + nombre_usuario if nombre_usuario else ''}! 👋 Aquí estaré cuando me necesites. ¡Nunca dejes de elegirte! ✨", None, None)
+    if tiene("que hora es", "que dia es hoy", "que fecha es", "fecha de hoy", "a cuanto estamos", "que dia es") and not tiene("corte"):
+        dias_ = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+        return f"Hoy es **{dias_[ahora().weekday()]} {_fd(hoy)}** y son las **{ahora().strftime('%I:%M %p')}**.", None, None
+    # saludo (con o sin nombre): resumen corto del día
+    nombres_saludo = {_norm(x) for x in (nombre_usuario, CFG.get("nombre_admin", "")) if x}
+    if t.split() and set(t.split()) <= ({"hola", "buenas", "buenos", "dias", "tardes", "noches", "hey", "ey", "ola", "saludos", "buen", "dia",
+                                          "que", "tal", "como", "estas", "oye", "hi"} | nombres_saludo):
+        sin_ab = [r for r in con_saldo if r["abonado_q"] <= 0]
+        ped_p = q1("SELECT COUNT(*) n FROM pedidos WHERE estado NOT IN ('Entregado','Cancelado')")["n"]
+        agot = q1("SELECT COUNT(*) n FROM productos WHERE stock<=0")["n"]
+        txt = f"{saludo_hora}{', ' + nombre_usuario if nombre_usuario else ''}! 😊\n\n"
+        txt += (f"Hoy es {_fd(hoy)}. Te cuento rápido cómo estás:\n\n- **{len(sin_ab)}** clienta(s) con deuda aún no abonan esta quincena "
+                f"(**{money(sum(r['saldo'] for r in sin_ab))}**).\n- **{ped_p}** pedido(s) pendiente(s).\n- **{agot}** producto(s) agotado(s).\n\n"
+                "Pregúntame lo que quieras sobre tus clientas, cobros, ventas, inventario o cómo usar la app.")
+        return txt, None, None
+    if re.fullmatch(r"\s*(gracias|muchas gracias|mil gracias|te lo agradezco|genial|perfecto|excelente|buenisimo|ok|okay|listo|vale|dale)\W*", t):
+        return (f"¡Con mucho gusto{', ' + nombre_usuario if nombre_usuario else ''}! 😊 Para lo que necesites.", None, None)
+    # calculadora: «cuánto es 12500 por 3», «20% de 15000», «15000 menos 20%»
+    mc = re.search(r"(?:cuanto es|cuanto da|calcula|calcular|cuanto seria|cuanto son|saca)?\s*([\d.,]+)\s*(%|por ciento)\s*de\s*([\d.,]+)", t)
+    if mc and tiene("%", "por ciento"):
+        a_, b_ = numero(mc.group(1)), numero(mc.group(3))
+        if a_ is not None and b_ is not None:
+            return f"El **{a_:g}%** de {money(b_)} es **{money(round(b_ * a_ / 100, 2))}**. (Con ese descuento quedaría en {money(round(b_ * (1 - a_ / 100), 2))}.)", None, None
+    md = re.search(r"([\d.,]+)\s*(?:menos|con|de descuento|-)\s*([\d.,]+)\s*(%|por ciento)", t)
+    if md:
+        b_, a_ = numero(md.group(1)), numero(md.group(2))
+        if a_ is not None and b_ is not None:
+            return f"{money(b_)} con **{a_:g}%** de descuento queda en **{money(round(b_ * (1 - a_ / 100), 2))}** (descuento: {money(round(b_ * a_ / 100, 2))}).", None, None
+    ma = re.fullmatch(r"\s*(?:cuanto es|cuanto da|cuanto son|calcula|calcular|cuanto seria)?\s*([\d.,]+)\s*(\+|mas|-|menos|x|\*|por|multiplicado por|/|entre|dividido entre|dividido)\s*([\d.,]+)\s*\??\s*", t)
+    if ma:
+        a_, b_ = numero(ma.group(1)), numero(ma.group(3))
+        op = ma.group(2)
+        if a_ is not None and b_ is not None:
+            if op in ("+", "mas"):
+                r_ = a_ + b_
+            elif op in ("-", "menos"):
+                r_ = a_ - b_
+            elif op in ("x", "*", "por", "multiplicado por"):
+                r_ = a_ * b_
+            elif b_ != 0:
+                r_ = a_ / b_
+            else:
+                return "No se puede dividir entre cero. 😅", None, None
+            return f"**{a_:g} {op} {b_:g} = {money(round(r_, 2)) if abs(r_) >= 1000 else round(r_, 2)}**", None, None
 
     if tiene("que sabes", "que puedes", "que haces", "que sabe hacer", "en que me puedes ayudar", "como te uso", "como funciona el asistente", "ayuda") and \
             not tiene("como registro", "como hago"):

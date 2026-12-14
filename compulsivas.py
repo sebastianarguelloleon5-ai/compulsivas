@@ -5307,7 +5307,7 @@ def _quitar_periodo(t):
 
 def _concordar(texto):
     """Quita los «(s)»: «1 cliente(s)» → «1 cliente», «5 cliente(s)» → «5 clientes» (el número manda hasta el siguiente número)."""
-    if not texto or "(" not in texto:
+    if not texto or ("(" not in texto and "1" not in texto):
         return texto
     n = [None]
 
@@ -5320,7 +5320,19 @@ def _concordar(texto):
             return palabra + suf
         return palabra if n[0] == 1 else palabra + suf
 
-    return re.sub(r"(?<![\w₡])(\d[\d.,]*)(?!\w)|([A-Za-zÁÉÍÓÚáéíóúñÑ]+)\((s|es)\)", cambio, texto)
+    texto = re.sub(r"(?<![\w₡])(\d[\d.,]*)(?!\w)|([A-Za-zÁÉÍÓÚáéíóúñÑ]+)\((s|es)\)", cambio, texto)
+    # Con «1», los verbos y adjetivos que siguen también van en singular («1 cliente tiene deuda», «1 producto agotado»)
+    sing = {"agotados": "agotado", "agotadas": "agotada", "registrados": "registrado", "registradas": "registrada", "tienen": "tiene", "están": "está",
+            "han": "ha", "son": "es", "deben": "debe", "llevan": "lleva", "coinciden": "coincide", "pendientes": "pendiente", "suman": "suma",
+            "quedan": "queda", "abonaron": "abonó", "pagaron": "pagó", "recibidos": "recibido", "nuevos": "nuevo", "hechos": "hecho",
+            "atrasados": "atrasado", "entregados": "entregado", "visibles": "visible", "ocultos": "oculto", "compraron": "compró",
+            "hicieron": "hizo", "existen": "existe", "encontraron": "encontró", "llegaron": "llegó", "dejan": "deja", "restantes": "restante"}
+    partes = re.split(r"((?<![\w₡/.,])\*{0,2}\d[\d.,]*\*{0,2}(?![\w/]))", texto)
+    for i in range(1, len(partes), 2):
+        if re.fullmatch(r"\*{0,2}1\*{0,2}", partes[i]) and i + 1 < len(partes):
+            partes[i + 1] = re.sub(r"\b(" + "|".join(sing) + r")\b", lambda m: sing[m.group(1)], partes[i + 1], count=3)
+    texto = "".join(partes)
+    return re.sub(r"\bLos \*{0,2}1\*{0,2} de ", "El de ", texto)
 
 
 def responder_local(pregunta, anterior=None):

@@ -6,6 +6,7 @@ Streamlit + SQLite.   Ejecutar:  streamlit run compulsivas.py
 import base64
 import unicodedata
 import os
+import math
 import subprocess
 import hashlib
 import hmac
@@ -334,12 +335,27 @@ def money(v):
     return f"{'-' if v < 0 else ''}{CFG['moneda']}{s}"
 
 
+def _leer_fecha(s):
+    """Lee «2026-12-14 10:30:00» o solo «2026-12-14»; si no se entiende devuelve None (nunca rompe la pantalla)."""
+    s = str(s).strip()
+    for f in (FMT, "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:len(datetime(2000, 1, 1).strftime(f))], f)
+        except ValueError:
+            continue
+    return None
+
+
 def fecha_corta(s):
-    return datetime.strptime(s, FMT).strftime("%d/%m/%Y") if s else "Sin abonos"
+    if not s:
+        return "Sin abonos"
+    d = _leer_fecha(s)
+    return d.strftime("%d/%m/%Y") if d else str(s)
 
 
 def fecha_larga(s):
-    return datetime.strptime(s, FMT).strftime("%d/%m/%Y  %I:%M %p")
+    d = _leer_fecha(s)
+    return d.strftime("%d/%m/%Y  %I:%M %p") if d else str(s)
 
 
 def con_hora(d):
@@ -483,9 +499,12 @@ def gastos_rango(ini, fin):
 
 
 def registrar_pago(cid, monto, metodo, nota=""):
-    monto = round(float(monto), 2)
-    if monto <= 0:
-        raise ValueError("El monto debe ser mayor a cero.")
+    monto = float(monto)
+    if not math.isfinite(monto) or monto <= 0:
+        raise ValueError("El monto debe ser un número mayor a cero.")
+    if monto > 100_000_000:
+        raise ValueError("El monto es demasiado grande; revísalo.")
+    monto = round(monto, 2)
     with tx() as c:
         saldo = c.execute(
             "SELECT COALESCE(SUM(CASE WHEN tipo='CARGO' THEN monto ELSE -monto END),0) "
@@ -2588,7 +2607,10 @@ def numero(v, defecto=0.0):
     if v is None or (isinstance(v, float) and v != v):
         return defecto
     if isinstance(v, (int, float)):
-        return float(v)
+        return float(v) if math.isfinite(float(v)) else None
+    crudo = re.sub(r"(?i)colones|colon|crc|usd|cr\b", "", str(v))
+    if re.search(r"[^\W\d_]", crudo):  # quedan letras (p. ej. «1e400» o «12 mil»): mejor marcar error que adivinar
+        return None
     t = re.sub(r"[^\d,.\-]", "", str(v))
     if not t or t in "-.,":
         return defecto if not str(v).strip() else None  # vacío → defecto; texto sin números → ilegible
@@ -4498,7 +4520,7 @@ def _responder_uno(pregunta):
         n0 = [r for r in filas if abs(r["saldo"]) <= 0.005]
         return f"**{len(n0)} cliente(s)** están al día, sin deuda.", None, None
     if tiene("cuantos clientes", "total de clientes", "numero de clientes"):
-        return (f"Tienes **{len(filas)} clientes** registrados; **{len(con_saldo)}** tienen deuda y **{len(filas) - len(con_saldo)}** están al día.", None, "Clientes")
+        return (f"Tienes **{len(filas)} {'cliente' if len(filas) == 1 else 'clientes'}** registrados; **{len(con_saldo)}** tienen deuda y **{len(filas) - len(con_saldo)}** están al día.", None, "Clientes")
 
     # —— unidades totales / proveedores / cuenta SINPE / cómo voy / agenda del día
     if tiene("unidades") and tiene("cuantas", "cuantos", "total", "tengo", "hay") and not tiene("vendi", "vendidas", "vendido"):

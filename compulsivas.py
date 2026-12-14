@@ -2252,8 +2252,9 @@ def form_nuevo_pedido():
                         for k in ("ped_nota", "ped_libre_n"):
                             st.session_state.pop(k, None)
                         aviso = (f" ⚠️ Faltaba stock de: {texto_faltantes(falt)}. Revisa el inventario."
-                                 if falt and (forma == "Crédito" or ya) else "")
+                                 if falt else "")
                         flash(f"Pedido #{pid} guardado" + (" y entregado." if ya else ".")
+                              + " El stock ya bajó del inventario."
                               + (" El monto ya se sumó al saldo del cliente." if forma == "Crédito" else "")
                               + aviso, "warning" if aviso else "success")
                         st.rerun()

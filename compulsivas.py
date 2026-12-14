@@ -559,6 +559,13 @@ def descontar_stock(c, it):
     c.execute("UPDATE pedido_items SET stock_descontado=? WHERE id=?", (quitar, it["id"]))
 
 
+def reservar_stock(c, pid):
+    """Aparta del inventario lo de este pedido (una sola vez por artículo), sea a crédito, contado o por definir.
+    Así, apenas alguien pide algo, el stock baja y nadie más puede pedir lo mismo."""
+    for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=? AND stock_descontado IS NULL", (pid,)).fetchall():
+        descontar_stock(c, it)
+
+
 def cargar_credito(c, pid):
     """Suma el pedido a la cuenta única del cliente (una sola vez) y descuenta el stock."""
     p = c.execute("SELECT * FROM pedidos WHERE id=?", (pid,)).fetchone()
@@ -567,8 +574,8 @@ def cargar_credito(c, pid):
     if not p["cliente_id"]:
         raise ValueError("Un pedido a crédito necesita un cliente.")
     f = ahora().strftime(FMT)
+    reservar_stock(c, pid)
     for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall():
-        descontar_stock(c, it)
         c.execute(
             "INSERT INTO movimientos_credito(cliente_id, fecha, tipo, monto, descripcion, producto_id, cantidad, pedido_id) "
             "VALUES (?,?,?,?,?,?,?,?)",
@@ -591,6 +598,7 @@ def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
             "INSERT INTO pedido_items(pedido_id, producto_id, nombre, precio, cantidad, variante_id) "
             "VALUES (?,?,?,?,?,?)",
             [(pid, i["pid"], i["nombre"], i["precio"], i["cant"], i.get("vid")) for i in items])
+        reservar_stock(c, pid)
         cargar_credito(c, pid)
     if entregar_ya:
         entregar_pedido(pid)
@@ -619,8 +627,7 @@ def entregar_pedido(pid):
         if p["forma_pago"] == "Crédito":
             cargar_credito(c, pid)  # por si es un pedido antiguo que aún no estaba en la cuenta
         else:
-            for it in items:
-                descontar_stock(c, it)
+            reservar_stock(c, pid)  # por si es un pedido antiguo que aún no había apartado el stock
             detalle = ", ".join(f"{i['cantidad']} × {i['nombre']}" for i in items)
             c.execute("INSERT INTO ventas_contado(fecha, total, metodo, detalle, cliente_id, pedido_id) "
                       "VALUES (?,?,?,?,?,?)", (f, p["total"], p["metodo"] or "Efectivo", detalle,
@@ -637,20 +644,22 @@ def cancelar_pedido(pid):
             raise ValueError("Este pedido ya está cerrado.")
         if p["cargado"]:
             c.execute("DELETE FROM movimientos_credito WHERE pedido_id=? AND tipo='CARGO'", (pid,))
-            for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall():
-                if it["producto_id"]:
-                    # Se devuelve solo lo que de verdad se restó (si faltaba stock, se restó menos).
-                    # Pedidos anteriores a este cambio no lo tienen anotado: se devuelve la cantidad.
-                    devolver = it["stock_descontado"] if it["stock_descontado"] is not None else it["cantidad"]
-                    if devolver and it["variante_id"]:
-                        c.execute("UPDATE producto_variantes SET stock = stock + ? WHERE id=?",
-                                  (devolver, it["variante_id"]))
-                        sync_stock(c, it["producto_id"])
-                    elif devolver:
-                        c.execute("UPDATE productos SET stock = stock + ? WHERE id=?",
-                                  (devolver, it["producto_id"]))
-            c.execute("UPDATE pedido_items SET stock_descontado=NULL WHERE pedido_id=?", (pid,))
-            c.execute("UPDATE pedidos SET cargado=0 WHERE id=?", (pid,))
+        # Se devuelve al inventario solo lo que de verdad se restó (si faltaba stock, se restó menos).
+        # Pedidos anteriores a este cambio ya cargados a crédito no lo tienen anotado: se devuelve la cantidad.
+        for it in c.execute("SELECT * FROM pedido_items WHERE pedido_id=?", (pid,)).fetchall():
+            if not it["producto_id"]:
+                continue
+            if it["stock_descontado"] is not None:
+                devolver = it["stock_descontado"]
+            else:
+                devolver = it["cantidad"] if p["cargado"] else 0
+            if devolver and it["variante_id"]:
+                c.execute("UPDATE producto_variantes SET stock = stock + ? WHERE id=?", (devolver, it["variante_id"]))
+                sync_stock(c, it["producto_id"])
+            elif devolver:
+                c.execute("UPDATE productos SET stock = stock + ? WHERE id=?", (devolver, it["producto_id"]))
+        c.execute("UPDATE pedido_items SET stock_descontado=NULL WHERE pedido_id=?", (pid,))
+        c.execute("UPDATE pedidos SET cargado=0 WHERE id=?", (pid,))
         c.execute("UPDATE pedidos SET estado='Cancelado' WHERE id=?", (pid,))
         if p["cliente_id"]:
             return saldo_de(c, p["cliente_id"])
@@ -2320,11 +2329,11 @@ def page_pedidos():
                     st.rerun()
                 c3, c4 = st.columns(2)
                 if c3.button("✅ Entregar", key=f"ent_{p['id']}", type="primary"):
-                    # El de contado descuenta stock al entregar: se avisa si no alcanzaba
+                    # Si el pedido aún no había apartado stock (pedidos antiguos), se avisa si no alcanzaba
                     falt = [] if p["forma_pago"] == "Crédito" else faltantes_stock(
                         [{"pid": i["producto_id"], "vid": i["variante_id"], "cant": i["cantidad"]}
-                         for i in q("SELECT producto_id, variante_id, cantidad FROM pedido_items WHERE pedido_id=?",
-                                    (p["id"],))])
+                         for i in q("SELECT producto_id, variante_id, cantidad FROM pedido_items "
+                                    "WHERE pedido_id=? AND stock_descontado IS NULL", (p["id"],))])
                     try:
                         entregar_pedido(p["id"])
                     except ValueError as e:
@@ -4150,7 +4159,7 @@ FAQ = [
     ({"pedido", "pedidos", "encargo", "encargar", "orden"}, {"nuevo", "crear", "hago", "hacer", "registro", "registrar", "foto", "fotos"},
      "**Nuevo pedido:** en **Pedidos** toca *Nuevo pedido*, elige el cliente, a contado o a crédito, agrega los artículos "
      "(con talla/color si el producto los tiene) y, si quieres, fotos de lo que encargó (cámara o galería; el cliente las ve en su portal). "
-     "Al marcarlo **Entregado**, a crédito se carga a su cuenta y a contado queda como venta. Si lo cancelas, se quita de la cuenta y se devuelve el stock.",
+     "Apenas se guarda el pedido, el stock baja (queda apartado); si es a crédito también se suma a su cuenta. Al marcarlo **Entregado**, a contado queda como venta. Si lo cancelas, se quita de la cuenta y se devuelve el stock.",
      "Pedidos"),
     ({"cobro", "cobros", "quincena", "cortes", "corte"}, {"funciona", "que", "como", "cuando", "dias"},
      "**Cobros:** muestra quién debe y quién no ha pagado en la quincena actual. Los cortes son los días **1 y 16** de cada mes. "

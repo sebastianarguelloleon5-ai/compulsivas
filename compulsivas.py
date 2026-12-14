@@ -4696,7 +4696,7 @@ def _responder_uno(pregunta):
 
     # —— comparaciones ("compara las ventas con el mes pasado", "vendí más que el mes pasado")
     if tiene("compar", "versus", " vs ", "mejor que", "peor que", "mas que el mes", "menos que el mes", "diferencia con", "subio", "bajo respecto", "crecio", "cayo"):
-        base = re.sub(r"\b(con|contra|que|vs|versus|y|respecto a|respecto de|del|de)\s+(el|la)\s+(mes|semana|quincena)\s+(pasad[oa]|anterior)\b", " ", t)
+        base = re.sub(r"\b(con|contra|que|vs|versus|y|respecto a|respecto de)\s+(el|la)\s+(mes|semana|quincena)\s+(pasad[oa]|anterior)\b", " ", t)
         ini, fin, et = _periodo(base, hoy)
         ini2, fin2 = _periodo_previo(ini, fin)
         def tot(a, b):

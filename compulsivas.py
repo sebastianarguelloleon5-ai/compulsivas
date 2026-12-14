@@ -4237,6 +4237,27 @@ FAQ = [
     ({"corte", "cortes", "quincena"}, {"significa", "funciona", "es", "calcula"},
      "**Corte y quincena:** los cortes son los días **1 y 16** de cada mes. Una quincena va del 1 al 15 y del 16 al fin de mes; "
      "en Cobros se revisa quién abonó dentro de la quincena actual.", "Cobros"),
+    ({"logo", "logotipo"}, {"poner", "pongo", "cambiar", "cambio", "subir", "subo", "agregar", "agrego", "editar", "donde", "como"},
+     "**Logo:** el logo de Compulsivas viene incluido en la app (archivo `assets/logo.jpg`) y sale en el menú, el catálogo y los comprobantes. "
+     "Para cambiarlo hay que reemplazar ese archivo en el repositorio de GitHub y ejecutar `/opt/compulsivas/deploy/actualizar.sh` en el servidor.", "Configuración"),
+    ({"sesion", "salir", "cerrar"}, {"cerrar", "salir", "sesion", "cierro", "salgo", "desconectar"},
+     "**Cerrar sesión:** toca **Salir** al final del menú lateral. Se cierra tu sesión del panel y para volver a entrar hay que escribir el PIN.", "Inicio"),
+    ({"entrar", "entro", "acceso", "ingresar", "ingreso", "abrir", "abro", "app", "panel"}, {"entrar", "entro", "ingresar", "ingreso", "abrir", "abro", "acceso", "dirección", "direccion", "link", "enlace"},
+     "**Entrar a la app:** abre la dirección pública de la app en el navegador del celular o la computadora. Si tiene PIN, te lo pide; "
+     "las clientas entran desde el catálogo con su código (COMP-0000).", "Inicio"),
+    ({"codigo", "comp"}, {"que", "es", "significa", "sirve"},
+     "**Código COMP:** cada clienta tiene un código tipo COMP-0000. Con ese código entra a su portal para ver su saldo, sus pedidos y comprobantes. "
+     "Lo envías desde **Clientes → Abrir expediente → Enviar código**.", "Clientes"),
+    ({"asistente"}, {"que", "hace", "sirve", "es", "puede", "puedes", "para"},
+     "**Asistente:** es este chat. Le escribes preguntas sobre tus clientas, cobros, ventas, compras, gastos e inventario, o cómo hacer algo en la app, y responde con tus datos. Solo consulta: no registra ni cambia nada, y tus datos no salen del servidor.", "Asistente"),
+    ({"respaldo", "respaldos", "respalda", "respaldan", "respaldamos", "backup", "copia", "copias"}, {"cada", "cuando", "cuanto", "frecuencia", "automatico", "automaticos", "hora", "noche", "donde", "guardan", "guarda"},
+     "**Respaldos automáticos:** cada noche (2:30 a. m.) el servidor sube una copia cifrada de toda tu base de datos a tu repositorio **privado** de GitHub y guarda los últimos 60. "
+     "Puedes ver el último y tocar **Respaldar ahora** en **Configuración**.", "Configuración"),
+    ({"estado", "cuenta", "saldo"}, {"ver", "veo", "miro", "mirar", "consultar", "consulto", "donde"},
+     "**Ver el estado de cuenta:** en **Clientes** abre el expediente de la clienta: ahí ves su saldo, sus cargos y abonos, y puedes descargar el estado de cuenta en imagen o enviarlo por WhatsApp.", "Clientes"),
+    ({"error", "equivoque", "equivocado", "mal", "incorrecto"}, {"cuenta", "saldo", "corregir", "arreglar", "cambiar", "movimiento", "cargo", "abono"},
+     "**Corregir un error en la cuenta:** abre el expediente de la clienta en **Clientes**, elige el movimiento equivocado en la sección de corrección, "
+     "marca *Confirmo que quiero borrarlo* y toca **Borrar movimiento**. Luego registra el correcto (un abono en **Abonos** o un cargo con *Agregar a la cuenta*).", "Clientes"),
     ({"whatsapp", "wasap", "mensaje", "recordatorio"}, {"whatsapp", "wasap", "enviar", "mensaje", "recordatorio", "recordar"},
      "**WhatsApp:** llena el *WhatsApp del negocio* en Configuración. Los botones de enviar (comprobantes, estado de cuenta, código, "
      "recordatorios) abren WhatsApp con el mensaje listo. Desde el celular se puede compartir la imagen; en computadora se abre "
@@ -4343,7 +4364,7 @@ ACCIONES = {"compras", "compra", "compre", "comprado", "compramos", "gastos", "g
             "pagado", "total", "dame", "muestra", "todas", "todos", "hemos", "algun", "alguna", "sobre", "ano", "anterior",
             "proveedor", "categoria", "registros", "registrado", "registrados", "cuales", "fueron", "fue", "mas", "menos",
             "mayor", "principal", "principales", "donde", "en", "que", "cual", "contra", "comparar", "compara", "comparame",
-            "pasada", "pasadas", "pasados", "hice", "hizo", "hicimos", "tengo", "tuve", "vendi", "vendido", "pague", "pagamos", "envios"}
+            "salio", "salieron", "entro", "entraron", "oye", "pasada", "pasadas", "pasados", "hice", "hizo", "hicimos", "tengo", "tuve", "vendi", "vendido", "pague", "pagamos", "envios"}
 
 
 def _tokens_libres(t):
@@ -4407,25 +4428,56 @@ def _proximo_corte(hoy):
 
 
 SINONIMOS_PREGUNTA = [
-    (r"\b(adeuda|adeudan|adeudado|fiado|fiados|fiada|fiadas|morosos?|morosas?|cuentas? por cobrar|pendientes? de pago|pendientes? de cobro|me quedan debiendo)\b", "debe"),
+    (r"\bcuant[oa]s (clientes )?(que )?(me )?(deben|adeudan)\b", "cuantos clientes me deben"),
+    (r"\b(morosos?|morosas?)\b", "quienes me deben"),
+    (r"\b(adeuda|adeudan|adeudado|fiado|fiados|fiada|fiadas|cuentas? por cobrar|pendientes? de pago|pendientes? de cobro|me quedan debiendo)\b", "debe"),
     (r"\b(mercaderia|mercancia|articulos|prendas|ropa|items|inventarios|existencias|catalogo de productos)\b", "productos"),
     (r"\b(facturado|facturacion|facture|ingresos|recaudado|recaude|entradas de dinero)\b", "ventas"),
     (r"\b(cobre|cobrado|cobramos|cobraron|recaudaron|abonaron|abonado|pagaron)\b", "abonos"),
     (r"\b(clientas?|compradores?|compradoras?|marchantes?)\b", "clientes"),
     (r"\b(plata|lana|billete|pisto|cash)\b", "dinero"),
     (r"\b(cuantos hay de|cuantas hay de|cuanto hay de|cuantos quedan de|cuantas quedan de|que tengo de)\b", "stock de"),
-    (r"\b(salio|salieron|sacamos|despachamos|despache)\b", "vendi"),
+    (r"\b(sacamos|despachamos|despache)\b", "vendi"),
+    (r"\b(inverti|invertimos|invertido|invierto)\b(?! en inventario)", "compre"),
+    (r"\bentro por abonos\b", "abonos"),
+    (r"\b(mas que antes|mejor que antes|peor que antes|mas que el periodo anterior)\b", "comparacion con el periodo anterior"),
     (r"\b(pague|pagamos) (de|en|por)\b", "gaste en"),
     (r"\b(cuanto me falta|cuanto falta|cuanto me adeudan)\b", "cuanto me deben"),
     (r"\b(egresos|salidas de dinero)\b", "gastos"),
     (r"\b(sobrante|saldos? positivos?)\b", "saldo a favor"),
     (r"\bmensual\b", "mes"),
+    (r"\b(deudoras?|deudores?|morosas?|morosos?|atrasadas?|atrasados?)\b", "clientes que deben"),
+    (r"\b(cual es la deuda total|deuda total|total de la deuda|total adeudado)\b", "cuanto me deben"),
+    (r"\bquien me pago\b", "quienes abonaron"),
+    (r"\b(ingreso|ingreso dinero|ingresaron?)\b", "ventas"),
+    (r"\b(cuando cortamos|que dia es el corte|cuando es la quincena|cuando cambia la quincena)\b", "cuando es el proximo corte"),
+    (r"\b(que debo reponer|que tengo que reponer|que me falta comprar|que debo comprar|que hay que comprar|que reponer|que tengo que comprar)\b", "productos agotados poco stock"),
+    (r"\bcuota promedio\b", "promedio de cuota"),
 ]
 VOCABULARIO = ["inventario", "productos", "clientes", "pedidos", "abonos", "gastos", "compras", "ventas", "vendi", "ganancia",
                "agotados", "quincena", "cobrar", "pagado", "deuda", "saldo", "telefono", "proveedor", "categoria", "categorias",
                "promedio", "resumen", "semana", "ayer", "hoy", "mensual", "pendientes", "entregado", "cancelado", "inactivos",
                "atrasados", "efectivo", "sinpe", "tarjeta", "transferencia", "cuanto", "cuantos", "cuantas", "quienes", "debe",
                "deben", "estado", "stock", "precio", "costo", "ganancias", "reporte", "reportes", "configuracion", "respaldo"] + list(MESES_ES)
+
+
+def _lexico_app():
+    """Palabras que la app conoce (de sus propios textos), para corregir errores de escritura."""
+    global _LEXICO
+    if _LEXICO is None:
+        try:
+            fuente = open(__file__, encoding="utf-8").read()
+            lit = re.findall(r'"([^"\n]{3,60})"', fuente)
+            _LEXICO = {w for w in re.findall(r"[a-z]{4,14}", _norm(" ".join(lit)))}
+        except OSError:
+            _LEXICO = set()
+        _LEXICO |= set(VOCABULARIO) | {"cliente", "clienta", "abono", "pedido", "gasto", "compra", "producto", "venta", "catalogo", "respaldo",
+                                        "tallas", "colores", "foto", "fotos", "sesion", "credito", "contado", "datos", "tengo", "pendiente",
+                                        "abonar", "borrar", "editar", "agregar", "eliminar", "cambiar", "importar", "exportar", "excel"}
+    return _LEXICO
+
+
+_LEXICO = None
 
 
 def _normalizar_pregunta(pregunta, filas):
@@ -4440,17 +4492,23 @@ def _normalizar_pregunta(pregunta, filas):
         nombres.update(w for w in _norm(r["nombre"]).split() if len(w) >= 3)
     for r in q("SELECT nombre FROM productos"):
         vocab.update(w for w in _norm(r["nombre"]).split() if len(w) >= 5)
-    conocidas = vocab | nombres | PALABRAS_VACIAS | ACCIONES
+    lex = _lexico_app()
+    conocidas = vocab | lex | nombres | PALABRAS_VACIAS | ACCIONES
+    candidatas = sorted(vocab | lex)
     out = []
     for w in t.split():
-        if w.isalpha() and w not in conocidas and _raiz(w) not in conocidas:
-            c = difflib.get_close_matches(w, vocab, n=1, cutoff=0.88) if len(w) >= 5 else []
-            if not c and len(w) >= 4:
-                c = difflib.get_close_matches(w, nombres, n=1, cutoff=0.8)
-            if c and abs(len(c[0]) - len(w)) <= 1 and c[0][0] == w[0]:
+        if w.isalpha() and len(w) >= 4 and w not in conocidas and _raiz(w) not in conocidas:
+            c = difflib.get_close_matches(w, nombres, n=1, cutoff=0.82)
+            if not c:
+                c = [x for x in difflib.get_close_matches(w, candidatas, n=3, cutoff=0.8 if len(w) >= 5 else 0.74)
+                     if x[0] == w[0] and abs(len(x) - len(w)) <= 1][:1]
+            if c:
                 w = c[0]
         out.append(w)
-    return " ".join(out)
+    t = " ".join(out)
+    for rx, nuevo in SINONIMOS_PREGUNTA:  # otra vez, por si la corrección dejó una palabra con sinónimo
+        t = re.sub(rx, nuevo, t)
+    return t
 
 
 def _responder_uno(pregunta):
@@ -4494,6 +4552,49 @@ def _responder_uno(pregunta):
         r = _guia(t) or _faq(t)
         if r:
             return r[0], None, r[1]
+
+    def _bloque_cliente():
+        """Un cliente en particular (por nombre o teléfono). Devuelve (texto, tabla, pantalla) o None."""
+        num = re.search(r"\b(\d{4})[\s-]?(\d{4})\b", pregunta)
+        cand = ([r for r in filas if tel_normal(r["telefono"]) == num.group(1) + num.group(2)] if num else []) or _clientes_en_texto(t, filas)
+        if cand and len(cand) <= 6:
+            if len(cand) > 1:
+                return ("Encontré varios clientes que coinciden; dime cuál:", _tabla_clientes(cand), "Clientes")
+            r = cand[0]
+            d = herr_cuenta_cliente({"cliente": r["nombre"]})["clientes"][0]
+            if tiene("telefono", "numero", "celular", "whatsapp") and not tiene("debe", "saldo"):
+                return f"El teléfono de **{r['nombre']}** es **{r['telefono'] or 'no registrado'}**.", None, "Clientes"
+            estado = (f"debe **{money(r['saldo'])}**" if r["saldo"] > 0.005 else
+                      (f"tiene **{money(-r['saldo'])} a favor**" if r["saldo"] < -0.005 else "está **al día**, no debe nada"))
+            texto = (f"**{r['nombre']}** {estado}. Cuota quincenal: {money(r['cuota_quincenal'])}. "
+                     f"Esta quincena abonó {money(r['abonado_q'])}"
+                     + (f" · último abono: {fecha_corta(r['ultimo_abono'])}." if r["ultimo_abono"] else " · aún no tiene abonos.")
+                     + (f" Teléfono: {r['telefono']}." if r["telefono"] else ""))
+            comprado, abonado, n_ab, n_ped, primero = _stats_cliente(r["id"])
+            texto += (f"\n\n**Historial:** ha comprado {money(comprado)} en {n_ped} pedido(s) y ha abonado {money(abonado)} en {n_ab} abono(s)"
+                      + (f"; su cuenta empezó el {fecha_corta(primero)}." if primero else "."))
+            if tiene("cuanto ha pagado", "ha pagado", "ha abonado", "cuantos abonos", "cuantas veces", "total pagado", "total abonado"):
+                texto = (f"**{r['nombre']}** ha abonado **{money(abonado)}** en total ({n_ab} abono(s)). " + texto.split("\n\n")[0])
+            elif tiene("ha comprado", "cuanto ha comprado", "total comprado", "ha pedido", "cuanto compro", "cuanto me ha comprado"):
+                texto = (f"**{r['nombre']}** ha comprado **{money(comprado)}** en {n_ped} pedido(s). " + texto.split("\n\n")[0])
+            if tiene("abon", "pag") and tiene("hoy", "ayer", "este mes", "mes pasado", "semana", "quincena", "este ano"):
+                ini_c, fin_c, et_c = _periodo(t, hoy)
+                ab_c = _suma("SELECT SUM(monto) FROM movimientos_credito WHERE tipo='ABONO' AND monto>0 AND cliente_id=" + str(int(r["id"]))
+                             + " AND date(fecha) BETWEEN ? AND ?", ini_c, fin_c)
+                texto = f"En **{et_c}**, **{r['nombre']}** abonó **{money(ab_c)}**. " + texto.split("\n\n")[0]
+            movs = [{"Fecha": m["fecha"][:10], "Tipo": m["tipo"], "Monto": money(m["monto"]), "Detalle": m["detalle"]}
+                    for m in d["ultimos_movimientos"][:12]]
+            return texto, movs or None, "Clientes"
+        if len(cand) > 6:
+            return "Hay muchos clientes con ese nombre. Escribe nombre y apellido o el teléfono.", None, None
+        return None
+
+    if (_clientes_en_texto(t, filas) or re.search(r"\b\d{4}[\s-]?\d{4}\b", pregunta)) and tiene(
+            "abon", "pag", "ultimo", "hace cuanto", "cuanto debe", "cuanto me debe", "saldo", "compro", "telefono", "celular", "cuota", "historial", "movimientos", "sin abonar"
+    ) and not tiene("quienes", "quien me", "cuantos", "cuantas", "todos", "todas", "lista", "total", "clientes que", "clientas que"):
+        rr_ = _bloque_cliente()
+        if rr_:
+            return rr_
 
     # —— quién debe / quién no ha pagado
     if tiene("no han pagado", "no ha pagado", "sin pagar", "no pagaron", "pendientes de cobro", "pendiente de cobro", "faltan por pagar", "no han abonado"):
@@ -4557,9 +4658,45 @@ def _responder_uno(pregunta):
     if tiene("a quien le toca pagar", "quien le toca pagar", "a quien le toca", "quien toca cobrar", "a quien cobro", "a quien debo cobrar", "a quien le debo cobrar"):
         return _responder_uno("quienes no han pagado esta quincena")
 
+    # —— más preguntas específicas
+    if tiene("gasto", "gastos", "gaste") and tiene("por categoria", "categorias", "por tipo", "en que gasto", "mayor gasto", "gasto mayor", "gasto mas grande"):
+        ini, fin, et = _periodo(t, hoy)
+        if et == "este mes" and not re.search(r"\b(este|mes)\b", t):
+            ini, fin, et = date(2000, 1, 1), hoy, "todo el tiempo"
+        rows = q("SELECT COALESCE(NULLIF(categoria,''),'Sin categoría') c, SUM(monto) t, COUNT(*) n FROM gastos WHERE date(fecha) BETWEEN ? AND ? GROUP BY c ORDER BY t DESC",
+                 (ini.isoformat(), fin.isoformat()))
+        return ((f"Gastos por categoría en **{et}** (total **{money(sum(r['t'] for r in rows))}**):",
+                 [{"Categoría": r["c"], "Total": money(r["t"]), "Registros": r["n"]} for r in rows], "Gastos")
+                if rows else (f"No hay gastos registrados en **{et}**.", None, "Gastos"))
+    if tiene("pedido mas grande", "pedido mayor", "pedido mas caro", "venta mas grande", "mayor pedido", "mayor venta"):
+        r = q1("SELECT p.id, p.fecha, p.total, p.forma_pago, c.nombre FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id "
+               "WHERE p.estado<>'Cancelado' ORDER BY p.total DESC LIMIT 1")
+        return ((f"El pedido más grande es el **#{r['id']}** del {fecha_corta(r['fecha'])}: **{money(r['total'])}** ({r['forma_pago']}"
+                 + (f", {r['nombre']}" if r["nombre"] else "") + ").", None, "Pedidos") if r else ("Todavía no hay pedidos.", None, "Pedidos"))
+    if tiene("pedidos del catalogo", "pedidos que hicieron las clientas", "pedidos de las clientas", "pedidos desde el catalogo", "pedidos desde el portal", "pedidos por el catalogo"):
+        rows = q("SELECT p.id, p.fecha, p.estado, p.forma_pago, p.total, c.nombre FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id "
+                 "WHERE p.nota LIKE 'Desde el catálogo%' ORDER BY p.id DESC LIMIT 40")
+        return ((f"**{len(rows)} pedido(s)** hechos por las clientas desde el catálogo (los últimos 40):",
+                 [{"#": r["id"], "Fecha": fecha_corta(r["fecha"]), "Cliente": r["nombre"] or "", "Estado": r["estado"], "Pago": r["forma_pago"], "Total": money(r["total"])} for r in rows], "Pedidos")
+                if rows else ("Todavía ninguna clienta ha hecho un pedido desde el catálogo.", None, "Pedidos"))
+    if tiene("a quien le compro mas", "a quien le compro", "proveedor principal", "mejor proveedor", "proveedor mas caro", "mayor proveedor"):
+        return _responder_uno("proveedores")
+    if tiene("ganancia", "margen", "utilidad") and tiene(" de ", " del ", " por ") and not tiene("mes", "semana", "hoy", "ayer", "quincena", "ano"):
+        toks_m = [w for w in re.findall(r"[a-z0-9]+", t) if len(w) >= 3 and w not in PALABRAS_VACIAS and w not in ACCIONES and w not in {"ganancia", "margen", "utilidad", "dejan", "deja", "cada", "oye", "favor", "porfa", "por"}]
+        hall = []
+        if toks_m:
+            for pr_ in q("SELECT nombre, categoria, precio, costo, stock FROM productos"):
+                nn_ = _norm(f"{pr_['nombre']} {pr_['categoria'] or ''}")
+                if all(_raiz(w) in nn_ for w in toks_m):
+                    hall.append(pr_)
+        if hall:
+            return (f"Ganancia por unidad de **{len(hall)}** producto(s) que coinciden (precio − costo; sin costo no se puede calcular):",
+                    [{"Producto": x["nombre"], "Precio": money(x["precio"]), "Costo": money(x["costo"]) if x["costo"] else "sin costo",
+                      "Ganancia": money(x["precio"] - x["costo"]) if x["costo"] else "—", "Stock": x["stock"]} for x in hall[:40]], "Inventario")
+
     # —— comparaciones ("compara las ventas con el mes pasado", "vendí más que el mes pasado")
     if tiene("compar", "versus", " vs ", "mejor que", "peor que", "mas que el mes", "menos que el mes", "diferencia con", "subio", "bajo respecto", "crecio", "cayo"):
-        base = re.sub(r"\b(con|contra|que|vs|versus|y|respecto a|respecto de|del|de)?\s*(el|la)\s+(mes|semana|quincena)\s+(pasad[oa]|anterior)\b", " ", t)
+        base = re.sub(r"\b(con|contra|que|vs|versus|y|respecto a|respecto de|del|de)\s+(el|la)\s+(mes|semana|quincena)\s+(pasad[oa]|anterior)\b", " ", t)
         ini, fin, et = _periodo(base, hoy)
         ini2, fin2 = _periodo_previo(ini, fin)
         def tot(a, b):
@@ -4623,6 +4760,10 @@ def _responder_uno(pregunta):
         return f"Se han registrado **{r['n']}** abonos; el abono promedio es **{money(r['a'])}**.", None, "Abonos"
     if tiene("promedio") and tiene("deuda", "saldo", "debe", "deben"):
         return f"La deuda promedio entre los **{len(con_saldo)}** clientes que deben es **{money(sum(r['saldo'] for r in con_saldo) / len(con_saldo)) if con_saldo else money(0)}**.", None, "Cobros"
+    if tiene("promedio de cuota", "cuota media"):
+        r = q1("SELECT COUNT(*) n, COALESCE(AVG(cuota_quincenal),0) a FROM clientes WHERE cuota_quincenal>0")
+        return (f"La cuota quincenal promedio es **{money(r['a'])}** (entre las **{r['n']}** clientas que tienen cuota definida)."
+                if r["n"] else "Ninguna clienta tiene cuota quincenal definida todavía."), None, "Clientes"
     if tiene("precio promedio", "promedio de precio", "precio medio"):
         r = q1("SELECT COALESCE(AVG(precio),0) a, MIN(precio) mn, MAX(precio) mx FROM productos")
         return f"El precio promedio de tus productos es **{money(r['a'])}** (el más barato {money(r['mn'])}, el más caro {money(r['mx'])}).", None, "Inventario"
@@ -4831,34 +4972,9 @@ def _responder_uno(pregunta):
                 [{"#": p["pedido"], "Fecha": p["fecha"], "Cliente": p["cliente"], "Total": money(p["total"]),
                   "Artículos": "; ".join(p["articulos"])} for p in d["pedidos"]] or None, "Pedidos")
 
-    # —— un cliente en particular
-    num = re.search(r"\b(\d{4})[\s-]?(\d{4})\b", pregunta)
-    cand = ([r for r in filas if tel_normal(r["telefono"]) == num.group(1) + num.group(2)] if num else []) or _clientes_en_texto(t, filas)
-    if cand and len(cand) <= 6:
-        if len(cand) > 1:
-            return ("Encontré varios clientes que coinciden; dime cuál:", _tabla_clientes(cand), "Clientes")
-        r = cand[0]
-        d = herr_cuenta_cliente({"cliente": r["nombre"]})["clientes"][0]
-        if tiene("telefono", "numero", "celular", "whatsapp") and not tiene("debe", "saldo"):
-            return f"El teléfono de **{r['nombre']}** es **{r['telefono'] or 'no registrado'}**.", None, "Clientes"
-        estado = (f"debe **{money(r['saldo'])}**" if r["saldo"] > 0.005 else
-                  (f"tiene **{money(-r['saldo'])} a favor**" if r["saldo"] < -0.005 else "está **al día**, no debe nada"))
-        texto = (f"**{r['nombre']}** {estado}. Cuota quincenal: {money(r['cuota_quincenal'])}. "
-                 f"Esta quincena abonó {money(r['abonado_q'])}"
-                 + (f" · último abono: {fecha_corta(r['ultimo_abono'])}." if r["ultimo_abono"] else " · aún no tiene abonos.")
-                 + (f" Teléfono: {r['telefono']}." if r["telefono"] else ""))
-        comprado, abonado, n_ab, n_ped, primero = _stats_cliente(r["id"])
-        texto += (f"\n\n**Historial:** ha comprado {money(comprado)} en {n_ped} pedido(s) y ha abonado {money(abonado)} en {n_ab} abono(s)"
-                  + (f"; su cuenta empezó el {fecha_corta(primero)}." if primero else "."))
-        if tiene("cuanto ha pagado", "ha pagado", "ha abonado", "cuantos abonos", "cuantas veces", "total pagado", "total abonado"):
-            texto = (f"**{r['nombre']}** ha abonado **{money(abonado)}** en total ({n_ab} abono(s)). " + texto.split("\n\n")[0])
-        elif tiene("ha comprado", "cuanto ha comprado", "total comprado", "ha pedido", "cuanto compro", "cuanto me ha comprado"):
-            texto = (f"**{r['nombre']}** ha comprado **{money(comprado)}** en {n_ped} pedido(s). " + texto.split("\n\n")[0])
-        movs = [{"Fecha": m["fecha"][:10], "Tipo": m["tipo"], "Monto": money(m["monto"]), "Detalle": m["detalle"]}
-                for m in d["ultimos_movimientos"][:12]]
-        return texto, movs or None, "Clientes"
-    if len(cand) > 6:
-        return "Hay muchos clientes con ese nombre. Escribe nombre y apellido o el teléfono.", None, None
+    rr_ = _bloque_cliente()
+    if rr_:
+        return rr_
 
     # —— un producto en particular
     toks = [w for w in re.findall(r"[a-z0-9]+", t) if len(w) >= 3 and w not in PALABRAS_VACIAS]

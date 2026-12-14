@@ -389,7 +389,7 @@ def mes_atras(d, k):
 
 
 def flash(msg, kind="success"):
-    st.session_state["flash"] = (kind, msg)
+    st.session_state["flash"] = (kind, _concordar(msg))
 
 
 def tel_normal(tel):
@@ -928,7 +928,7 @@ def alertas():
     rec = q1("SELECT COUNT(*) FROM pedidos WHERE estado='Recibido'")[0]
     if rec:
         out.append((f"{rec} pedido(s) recibidos listos para entregar.", "Pedidos"))
-    return out
+    return [(_concordar(texto_), destino_) for texto_, destino_ in out]
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1421,7 +1421,7 @@ def enviar_varios_abonos(cid, abono_actual, prefijo):
     png = resumen_abonos_png(cid, ids)
     texto = texto_varios_abonos(cid, ids)
     tel = pagos[ids[0]]["telefono"]
-    st.caption(f"Se enviarán {len(ids)} abono(s) por un total de {money(sum(pagos[i]['monto'] for i in ids))}.")
+    st.caption(_concordar(f"Se enviarán {len(ids)} abono(s) por un total de {money(sum(pagos[i]['monto'] for i in ids))}."))
     boton_enviar_imagen(png, f"abonos_{cid}.png", texto, tel, "📲 Enviar resumen con imagen por WhatsApp")
     boton_whatsapp(texto, tel, "💬 Solo texto, directo al chat del cliente", primary=False)
     _, centro, _ = st.columns([1, 2, 1])
@@ -1964,7 +1964,7 @@ def seccion_importar_clientes():
     st.dataframe(pd.DataFrame([{"Estado": f["estado"], "Nombre": f["nombre"], "Teléfono": f["telefono"],
                                 "Saldo": money(f["saldo"]), "Cuota": money(f["cuota"])} for f in filas]),
                  hide_index=True)
-    if st.button(f"✅ Importar {len(nuevos)} cliente(s)", type="primary", key="impc_ok", disabled=not nuevos):
+    if st.button(_concordar(f"✅ Importar {len(nuevos)} cliente(s)"), type="primary", key="impc_ok", disabled=not nuevos):
         n, total = importar_clientes(filas)
         flash(f"Listo: {n} clientes creados con saldos por {money(total)}.")
         st.rerun()
@@ -2786,7 +2786,7 @@ def seccion_importar_productos():
         actualizar = st.radio("Los productos que ya existen (mismo nombre)",
                               ["Omitirlos", "Actualizar su precio, costo y stock"], key="imp_modo") != "Omitirlos"
     pendientes = len(nuevos) + (len(repetidos) if actualizar else 0)
-    if st.button(f"✅ Importar {pendientes} producto(s)", type="primary", key="imp_ok", disabled=pendientes == 0):
+    if st.button(_concordar(f"✅ Importar {pendientes} producto(s)"), type="primary", key="imp_ok", disabled=pendientes == 0):
         n, a, o = importar_productos(filas, actualizar)
         flash(f"Importación lista: {n} nuevos, {a} actualizados" + (f", {o} omitidos." if o else "."))
         st.rerun()
@@ -4740,8 +4740,10 @@ def _responder_uno(pregunta):
         ped_p = q1("SELECT COUNT(*) n FROM pedidos WHERE estado NOT IN ('Entregado','Cancelado')")["n"]
         agot = q1("SELECT COUNT(*) n FROM productos WHERE stock<=0")["n"]
         txt = f"{saludo_hora}{', ' + nombre_usuario if nombre_usuario else ''}! 😊\n\n"
-        txt += (f"Hoy es {_fd(hoy)}. Te cuento rápido cómo estás:\n\n- **{len(sin_ab)}** clienta(s) con deuda aún no abonan esta quincena "
-                f"(**{money(sum(r['saldo'] for r in sin_ab))}**).\n- **{ped_p}** pedido(s) pendiente(s).\n- **{agot}** producto(s) agotado(s).\n\n"
+        txt += (f"Hoy es {_fd(hoy)}. Te cuento rápido cómo estás:\n\n"
+                f"- **{len(sin_ab)}** clienta(s) {'que debe y todavía no ha abonado' if len(sin_ab) == 1 else 'que deben y todavía no han abonado'} en esta quincena (suman **{money(sum(r['saldo'] for r in sin_ab))}**).\n"
+                f"- **{ped_p}** pedido(s) pendiente(s) de entregar.\n"
+                f"- **{agot}** producto(s) agotado(s) (con stock en 0 en tu inventario).\n\n"
                 "Pregúntame lo que quieras sobre tus clientas, cobros, ventas, inventario o cómo usar la app.")
         return txt, None, None
     if re.fullmatch(r"\s*(gracias|muchas gracias|mil gracias|te lo agradezco|genial|perfecto|excelente|buenisimo|ok|okay|listo|vale|dale)\W*", t):
@@ -5303,6 +5305,24 @@ def _quitar_periodo(t):
     return re.sub(r"\s+", " ", t).strip()
 
 
+def _concordar(texto):
+    """Quita los «(s)»: «1 cliente(s)» → «1 cliente», «5 cliente(s)» → «5 clientes» (el número manda hasta el siguiente número)."""
+    if not texto or "(" not in texto:
+        return texto
+    n = [None]
+
+    def cambio(m):
+        if m.group(1):  # un número
+            n[0] = int(m.group(1).replace(",", "").replace(".", "")) if re.fullmatch(r"[\d.,]+", m.group(1)) and len(re.sub(r"\D", "", m.group(1))) < 12 else None
+            return m.group(0)
+        palabra, suf = m.group(2), m.group(3)
+        if n[0] is None:
+            return palabra + suf
+        return palabra if n[0] == 1 else palabra + suf
+
+    return re.sub(r"(?<![\w₡])(\d[\d.,]*)(?!\w)|([A-Za-zÁÉÍÓÚáéíóúñÑ]+)\((s|es)\)", cambio, texto)
+
+
 def responder_local(pregunta, anterior=None):
     """Responde una pregunta. `anterior`: la pregunta previa de la conversación (para seguimientos como «¿y ayer?»)."""
     pregunta = pregunta.strip()
@@ -5334,10 +5354,11 @@ def responder_local(pregunta, anterior=None):
             if not r[0].startswith("No encontré eso en la app"):
                 res.append(r)
         if len(res) >= 2:
-            textos = "\n\n---\n\n".join(r[0] for r in res)
+            textos = _concordar("\n\n---\n\n".join(r[0] for r in res))
             tablas = [r[1] for r in res if r[1]]
             return textos, (tablas[0] if len(tablas) == 1 else (tablas or None)), res[0][2]
     texto, tabla, ir = _responder_uno(pregunta)
+    texto = _concordar(texto)
     if texto.startswith("No encontré eso en la app"):
         import difflib
         cerca = difflib.get_close_matches(_norm(pregunta), [_norm(e) for e in EJEMPLOS_CANONICOS], n=3, cutoff=0.25)

@@ -5305,6 +5305,98 @@ def _quitar_periodo(t):
     return re.sub(r"\s+", " ", t).strip()
 
 
+# Preguntas sobre la respuesta anterior: «¿qué son esos 19 productos?», «¿de dónde salió ese número?», «¿cuáles son?»
+SEGUIMIENTO = [
+    (r"agotad", "**Productos agotados:** son los productos de tu Inventario cuyo **stock es 0** (ya no te quedan unidades). "
+                "Los de «poco stock» son los que tienen 2 o menos.", lambda: _responder_uno("productos agotados")),
+    (r"(stock bajo|poco stock|pocas unidades)", "**Stock bajo:** productos con **2 unidades o menos** (incluye los agotados).",
+     lambda: _responder_uno("productos con poco stock")),
+    (r"(no han abonado|sin abonar|todavia no han abonado|no abonan|aun no abonan|que deben y todavia)",
+     "**Clientas sin abonar:** son las clientas que **tienen saldo pendiente** y **no han hecho ningún abono dentro de la quincena actual** "
+     "(del 1 al 15, o del 16 a fin de mes). La suma es lo que esas clientas deben en total, no lo que falta de cuota.",
+     lambda: _responder_uno("quienes no han pagado esta quincena")),
+    (r"pedido.{0,25}(pendiente|activo)|pendiente.{0,25}pedido",
+     "**Pedidos pendientes:** son los pedidos que **no están Entregados ni Cancelados** (estados *Pendiente*, *Pedido a proveedor* o *Recibido*).",
+     lambda: _pedidos_activos()),
+    (r"(productos con \d+ unidades|\d+ productos)", "**Productos:** todos los que tienes en el Inventario, con su precio y stock.",
+     lambda: _responder_uno("inventario")),
+    (r"(\d+ clientes? registrad)", "**Clientes registrados:** todas las clientas guardadas en la app.", lambda: _responder_uno("lista de clientes")),
+    (r"(sin costo)", "**Productos sin costo:** productos cuyo precio de costo está en ₡0; sin costo no se puede calcular la ganancia real.",
+     lambda: _responder_uno("productos sin costo")),
+    (r"(saldo a favor)", "**Saldo a favor:** clientas que pagaron de más y tienen crédito a su favor.", lambda: _responder_uno("clientas con saldo a favor")),
+    (r"(con deuda|te deben|te debe|deben|debe)", "**Clientas con deuda:** las que tienen **saldo mayor a cero** (cargos menos abonos).",
+     lambda: _responder_uno("quien me debe")),
+    (r"(ventas|vendiste|vendi)", "**Ventas:** suma de los pedidos **a crédito** (se cuentan al guardarlos) más las ventas **de contado** del periodo; "
+                                  "no incluye los saldos iniciales importados ni los abonos.", None),
+    (r"(abonos|abonaron|cobrado|cobraste)", "**Abonos:** suma de los pagos que registraste en el periodo (sin las devoluciones).", None),
+    (r"(gastos|gastaste|gasto)", "**Gastos:** suma de lo que registraste en la pantalla **Gastos** dentro del periodo.", None),
+    (r"(compras|compraste)", "**Compras:** suma de lo que registraste en la pantalla **Compras** dentro del periodo.", None),
+    (r"(ganancia|utilidad)", "**Ganancia estimada:** lo vendido menos el costo de lo vendido (usa el costo actual de cada producto) y menos los gastos; los productos sin costo cuentan como ₡0.", None),
+]
+
+
+def _pedidos_activos():
+    rows = q("SELECT p.id, p.fecha, p.estado, p.forma_pago, p.total, c.nombre FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id "
+             "WHERE p.estado NOT IN ('Entregado','Cancelado') ORDER BY p.id DESC LIMIT 60")
+    if not rows:
+        return "No hay pedidos pendientes.", None, "Pedidos"
+    return (f"**{len(rows)} pedido(s)** pendiente(s) de entregar:",
+            [{"#": r["id"], "Fecha": fecha_corta(r["fecha"]), "Cliente": r["nombre"] or "", "Estado": r["estado"], "Pago": r["forma_pago"], "Total": money(r["total"])} for r in rows], "Pedidos")
+
+
+def _es_seguimiento(t):
+    """¿La pregunta se refiere a la respuesta anterior? («¿qué son esos 19 productos?», «¿de dónde salió eso?», «¿cuáles son?»)"""
+    palabras = t.split()
+    if len(palabras) > 12:
+        return False
+    if re.search(r"\b(esos|esas|estos|estas|eso|esto|ese|esa|ellos|ellas)\b", t):
+        return True
+    # sin «eso/esos…» solo cuenta si la pregunta es corta («¿cuáles son?», «¿cómo se calculó?»)
+    resto = re.sub(r"\b(cuales|quienes|que|son|de|donde|sale|salio|sacaste|viene|vienen|como|se|calculo|calcula|calculaste|llegaste|a|te|refiere|refieres|el|la|los|las|lo|y|ver|dame|detalle|lista|numero|total|cifra|dato)\b", " ", t)
+    if re.search(r"[a-z]{4,}", resto) and not re.search(r"\d+", t):
+        return False
+    return len(palabras) <= 5 and bool(re.search(
+        r"\b(cuales son|quienes son|que son|de donde (sale|salio|sacaste|viene|vienen)|como (se )?calcul\w*|como llegaste|a que se refiere|a que te refieres|"
+        r"muestramelos|muestramelas|ensenamelos|ensenamelas|dame (la|el) (lista|detalle)|ver (la lista|el detalle)|detalle)\b", t))
+
+
+def _guardar_respuesta(texto):
+    """Recuerda las últimas respuestas para poder explicarlas si la usuaria pregunta «¿y esos qué son?»."""
+    hist = list(st.session_state.get("asis_hist", []))
+    st.session_state["asis_hist"] = ([texto] + hist)[:4]
+
+
+def _responder_seguimiento(pregunta, historial):
+    """Si la pregunta se refiere a una respuesta anterior, la explica y muestra el detalle. Devuelve (texto, tabla, pantalla) o None."""
+    t = _norm(pregunta)
+    if not historial or not _es_seguimiento(t):
+        return None
+    nums = re.findall(r"\b\d+\b", t)
+    ignora = {"esos", "esas", "estos", "estas", "cuales", "quienes", "donde", "salio", "sale", "calcula", "calculo", "llegaste", "refiere", "detalle", "sacaste", "total", "numero", "cifra", "cantidad", "dato", "datos", "cuanto", "cuanta", "cuantos", "cuantas",
+              "muestra", "muestrame", "lista", "salio", "viene", "vienen", "sacas"}
+    palabras_q = {w for w in re.findall(r"[a-z]{5,}", t) if w not in ignora}
+    lineas = [_norm(ln) for texto in historial for ln in re.split(r"\n+", texto) if ln.strip()]  # de la más reciente a la más antigua
+    ultima = [_norm(ln) for ln in re.split(r"\n+", historial[0]) if ln.strip()]
+    orden = []
+    if nums:
+        orden += [ln for ln in lineas if any(re.search(rf"\b{n}\b", ln) for n in nums)]
+    if palabras_q:
+        orden += [ln for ln in lineas if any(w[:5] in ln for w in palabras_q)]
+    orden += ultima + lineas
+    visto = set()
+    for ln in orden:
+        if ln in visto:
+            continue
+        visto.add(ln)
+        for rx, expl, fn in SEGUIMIENTO:
+            if re.search(rx, ln):
+                if fn is None:
+                    return expl + " Si quieres el detalle, pregúntame por ejemplo «ver los registros del mes».", None, "Reportes"
+                texto, tabla, ir = fn()
+                return expl + "\n\n" + texto, tabla, ir
+    return None
+
+
 def _concordar(texto):
     """Quita los «(s)»: «1 cliente(s)» → «1 cliente», «5 cliente(s)» → «5 clientes» (el número manda hasta el siguiente número)."""
     if not texto or ("(" not in texto and "1" not in texto):
@@ -5339,6 +5431,10 @@ def responder_local(pregunta, anterior=None):
     """Responde una pregunta. `anterior`: la pregunta previa de la conversación (para seguimientos como «¿y ayer?»)."""
     pregunta = pregunta.strip()
     tn = _norm(pregunta)
+    sg = _responder_seguimiento(pregunta, st.session_state.get("asis_hist"))
+    if sg:
+        _guardar_respuesta(sg[0])
+        return _concordar(sg[0]), sg[1], sg[2]
     # Seguimiento corto: «¿y el mes pasado?», «¿y ayer?», «¿y de Jenny?»
     if anterior and re.match(r"^\s*(y|e|y entonces|entonces|y en|y de|y del)\b", tn) and len(tn.split()) <= 6:
         previa = _norm(anterior)
@@ -5367,10 +5463,12 @@ def responder_local(pregunta, anterior=None):
                 res.append(r)
         if len(res) >= 2:
             textos = _concordar("\n\n---\n\n".join(r[0] for r in res))
+            _guardar_respuesta(textos)
             tablas = [r[1] for r in res if r[1]]
             return textos, (tablas[0] if len(tablas) == 1 else (tablas or None)), res[0][2]
     texto, tabla, ir = _responder_uno(pregunta)
     texto = _concordar(texto)
+    _guardar_respuesta(texto)
     if texto.startswith("No encontré eso en la app"):
         import difflib
         cerca = difflib.get_close_matches(_norm(pregunta), [_norm(e) for e in EJEMPLOS_CANONICOS], n=3, cutoff=0.25)

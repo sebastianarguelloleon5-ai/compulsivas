@@ -4290,8 +4290,8 @@ GUIAS = [
     ({"cliente", "clienta", "clientes", "clientas", "telefono", "nombre", "cuota"}, {"edito", "editar", "cambio", "cambiar", "corrijo", "corregir", "modifico", "modificar", "actualizar", "actualizo"},
      "**Editar una clienta (nombre, teléfono, cuota):** en **Clientes** abre su expediente, baja a la parte de edición, cambia los datos y toca **Guardar cambios**.", "Clientes"),
     ({"cliente", "clienta", "clientes", "clientas"}, {"borro", "borrar", "elimino", "eliminar", "quito", "quitar", "saco", "sacar"},
-     "**Eliminar una clienta:** abre su expediente en **Clientes**, baja al final, marca *Confirmo que quiero eliminar este cliente* y toca **🗑️ Eliminar cliente**. "
-     "Úsalo con cuidado: se borra su historial.", "Clientes"),
+     "**Eliminar una clienta:** abre su expediente en **Clientes** → **✏️ Editar cliente**, marca *Confirmo que quiero eliminar este cliente* y toca **🗑️ Eliminar cliente**. "
+     "**Solo se puede eliminar una clienta que no tenga movimientos ni pedidos.** Si ya tiene historial, corrige o cancela primero lo que haga falta (o déjala en la lista).", "Clientes"),
     ({"producto", "articulo", "inventario", "mercaderia", "prenda"}, {"agrego", "agregar", "crear", "creo", "nuevo", "nueva", "registro", "registrar", "anadir", "anado", "subo", "subir"},
      "**Agregar un producto:** en **Inventario** llena nombre, categoría, precio de venta, stock y precio de costo (privado). Si tiene tallas o colores, escríbelos separados por coma. "
      "Puedes subir fotos o tomarlas con **📸 Tomar foto con la cámara**. Deja marcado *Mostrar en el catálogo* si quieres que lo vean, y toca **Guardar producto**. "
@@ -4341,6 +4341,184 @@ def _guia(t):
             mejor, puntos = (texto, destino), pt * 2 + pa
     return mejor
 
+
+
+# ═══════════════════════════════════════════════════════════════
+# Manual del Asistente: conocimiento completo de la app (pantalla por pantalla y regla por regla).
+# Cada tema: (título, palabras clave extra, texto, pantalla). El buscador puntúa por palabras en común.
+# ═══════════════════════════════════════════════════════════════
+MANUAL = [
+    ("Qué es Compulsivas", "app sistema programa para que sirve resumen general funciones todo lo que hace explicame la app pantallas menu",
+     "**Compulsivas** es el panel de administración de tu negocio. Lleva **una cuenta de crédito por clienta** (cargos y abonos), los cobros por **quincena** "
+     "(cortes los días 1 y 16), el **inventario** con fotos, tallas y colores, los **pedidos** (de contado o a crédito), **compras**, **gastos**, "
+     "**reportes**, un **catálogo público** y un **portal** donde cada clienta ve su cuenta con su código.\n\n"
+     "El menú tiene: **Inicio, Clientes, Pedidos, Compras, Abonos, Cobros, Gastos, Inventario, Reportes, Asistente y Configuración** (más **Salir**). "
+     "Pregúntame «cómo funciona …» y el nombre de cualquiera para ver el detalle.", "Inicio"),
+    ("Inicio", "inicio pantalla principal bienvenida panel accesos rapidos campana notificaciones avisos alertas botones",
+     "**Inicio:** saluda y muestra el resumen del mes (ventas, abonos, compras, gastos, pedidos activos y número de clientas), seis accesos rápidos "
+     "(*Registrar Compra, Clientes y Expedientes, Gestor de Pedidos, Registrar Abonos, Cobros, Finanzas y Reportes*) y la **campana 🔔** de notificaciones.\n\n"
+     "La campana avisa cuando: hay **pedidos nuevos hechos por clientas desde su panel**, hay clientas **con deuda sin abonar** en la quincena, "
+     "hay productos con **stock de 2 o menos**, o hay pedidos **Recibidos** listos para entregar. Cada aviso tiene un botón para ir a esa pantalla.", "Inicio"),
+    ("Clientes", "clientes clienta pantalla lista buscar nuevo expediente agregar cuota telefono",
+     "**Clientes:** lista de todas las clientas con su saldo. Arriba puedes **🔎 buscar** por nombre o teléfono, **➕ Nuevo cliente** (nombre completo, teléfono/WhatsApp y cuota quincenal pactada → *Guardar cliente*) "
+     "o **📥 Importar clientes con su saldo** desde Excel/CSV. Cada clienta tiene **Abrir expediente** y **📲 Enviar código** (le manda por WhatsApp su código de acceso).", "Clientes"),
+    ("Expediente de la clienta", "expediente cuenta clienta detalle movimientos historial editar eliminar corregir cargo manual estado de cuenta codigo enlaces devolver",
+     "**Expediente:** es la cuenta completa de una clienta. Arriba: su saldo, **💵 Registrar abono** y **🛍️ Nuevo pedido a crédito**. Secciones:\n\n"
+     "- **🔗 Código y enlaces para el cliente:** su código COMP-0000 y su enlace personal; puedes generar uno nuevo (el anterior deja de servir).\n"
+     "- **🧾 Ver imagen del estado de cuenta:** la imagen con su saldo y movimientos (**⬇️ Descargar PNG**) para mandarla por WhatsApp.\n"
+     "- **Movimientos:** todos sus cargos y abonos.\n"
+     "- **➕ Cargo manual (artículo fuera del catálogo):** suma algo a su deuda con descripción y monto.\n"
+     "- **↩️ Devolver saldo a favor:** si le debes dinero, registras que se lo devolviste (elige el método).\n"
+     "- **✏️ Editar cliente:** nombre, teléfono y cuota (*Guardar cambios*). También permite **eliminarla**, pero **solo si no tiene movimientos ni pedidos**.\n"
+     "- **🗑️ Corregir un movimiento:** borra un abono, devolución o cargo manual hecho por error (con casilla de confirmación).", "Clientes"),
+    ("Código y portal de la clienta", "codigo comp portal clienta acceso entrar enlace token cliente de credito pin seguridad link personal pestana pestanas mi cuenta mis pedidos mis recibos intentos",
+     "**Código COMP-0000:** cada clienta tiene uno. En el catálogo toca **Cliente de crédito**, escribe su código y entra a su **portal**: ve *Mi cuenta* (cuota, total abonado, saldo y si ya abonó la quincena), "
+     "*Mis pedidos*, *Mis recibos* y el *Catálogo* para hacer pedidos. Se acepta en mayúsculas o minúsculas, con o sin guion. Hay **límite de intentos fallidos** (8 cada 15 minutos). "
+     "También tiene un enlace personal; si lo renuevas, el viejo deja de funcionar. Nunca ve las cuentas de otras clientas.", "Clientes"),
+    ("Catálogo público", "catalogo publico visitante enlace link compartir ver productos pedir whatsapp cliente normal entrada vitrina",
+     "**Catálogo público:** se abre con el enlace que termina en `?catalogo=1` (lo copias en **Inventario → 🔗 Enlace del catálogo** o en **Configuración**; hace falta llenar la *Dirección pública de la app*). "
+     "Al entrar hay dos opciones: **Cliente de crédito** (con su código, ve su cuenta y confirma pedidos que quedan registrados) o **Cliente/visitante** (solo ve los productos y envía su pedido por WhatsApp al negocio). "
+     "Solo salen los productos marcados *Mostrar en el catálogo*; el **costo nunca se muestra**.", "Inventario"),
+    ("Pedidos de las clientas desde el catálogo", "pedido catalogo clienta confirmar por definir forma de pago desde su panel portal confirmado",
+     "Cuando una clienta con código toca **✅ Confirmar mi pedido**, el pedido queda registrado como **Pendiente** con la nota «Desde el catálogo» y forma de pago **Por definir**; "
+     "el **stock baja de inmediato** y te llega un aviso en la 🔔. Tú entras a **Pedidos**, eliges *Contado* (con método) o *Crédito* y tocas **Guardar forma**; "
+     "si es a crédito el monto se suma a su cuenta. Después lo entregas con **✅ Entregar**. El sistema no deja pedir más de lo que hay en stock.", "Pedidos"),
+    ("Pedidos", "pedidos pedido pantalla gestor estados lista filtrar entregar cancelar comprobante fotos estado",
+     "**Pedidos:** arriba **➕ Nuevo pedido / venta**. Abajo la lista, que puedes filtrar con *Mostrar* (Activos, Todos o un estado). Cada pedido muestra clienta, artículos, total y forma de pago, y permite: "
+     "**📲 Enviar comprobante** por WhatsApp, **🧾 Ver comprobante** (imagen/PDF), **📸 Fotos del pedido**, cambiar el **Estado** (*Pendiente → Pedido a proveedor → Recibido → Entregado*, o *Cancelado*) con **Guardar estado**, "
+     "**✅ Entregar** y **Cancelar pedido**.\n\n"
+     "**Stock:** baja apenas guardas el pedido (de cualquier forma de pago) y vuelve si lo cancelas. **Crédito:** el total se suma a la cuenta al guardar. **Contado:** al entregar queda registrada la venta. "
+     "El pedido de contado o a crédito se guarda con *Entregar de inmediato* si es venta directa.", "Pedidos"),
+    ("Nuevo pedido o venta", "nuevo pedido venta vender crear articulo libre contado credito talla color cantidad entregar de inmediato fotos guardar",
+     "**Nuevo pedido / venta:** (1) elige **Forma de pago**: *Contado* o *Crédito*; (2) si es crédito, elige la **clienta** (en contado es opcional); (3) elige el **Artículo** del inventario "
+     "(muestra precio y stock; si tiene tallas/colores eliges la **Talla / color**) o **✍️ Artículo libre** escribiendo descripción y precio (este **no descuenta stock**); (4) **Cantidad** y **➕ Agregar artículo** "
+     "(repite para más artículos, 🗑️ quita uno); (5) opcional: fotos y nota; método de pago si es contado; **Entregar de inmediato (venta directa)**; (6) **✅ Guardar pedido**. "
+     "Te avisa si el stock no alcanza.", "Pedidos"),
+    ("Abonos", "abonos abono pagar pago registrar cliente monto liquidar saldo completo metodo nota comprobante recibo varios juntos adelantado saldo a favor",
+     "**Abonos:** elige la **clienta**, escribe el **monto** (o activa **Liquidar saldo completo**), el **método de pago** (Efectivo, SINPE Móvil, Transferencia, Tarjeta u Otro), una nota opcional y toca **✅ Registrar abono**. "
+     "Se genera el **comprobante** (imagen PNG y PDF, con tu logo y frase) para descargar o enviar por WhatsApp. Puedes **ver el comprobante de cualquier recibo** y **enviar varios abonos juntos** en un solo mensaje.\n\n"
+     "Si la clienta **no debe nada** o paga **de más**, se puede registrar igual: lo que sobra queda como **saldo a favor** y se descuenta de su próxima compra a crédito.", "Abonos"),
+    ("Cobros y quincena", "cobros cobrar quincena corte pendientes no han pagado ya pagaron todos los que deben sin deuda recordatorio whatsapp cuota 1 16",
+     "**Cobros:** muestra la quincena actual (**1 al 15** y **16 a fin de mes**; los cortes son los días 1 y 16). Arriba: total por cobrar, pendientes esta quincena, ya abonaron y cobrado en la quincena. "
+     "Cuatro pestañas: **no han pagado** (deuda y sin abono en la quincena), **ya pagaron**, **todos los que deben** (con descarga a Excel) y **sin deuda**. "
+     "Cada clienta tiene **💵 Registrar abono** y **📲 Enviar recordatorio por WhatsApp**. La **cuota quincenal** de cada una se compara con lo que abonó en la quincena.", "Cobros"),
+    ("Compras", "compras compra proveedor mercaderia registrar stock sumar producto cantidad recibida eliminar borrar borro quitar",
+     "**Compras:** registra lo que le compras a tus proveedores: **fecha, proveedor, descripción, monto total, método de pago**, y opcionalmente el **producto del inventario** y la **cantidad recibida** "
+     "(esa cantidad **se suma al stock**; en productos con tallas/colores el stock se ajusta a mano en Inventario → Editar). Abajo ves las compras del mes y puedes **eliminar** una (con confirmación; si había sumado stock, lo resta).", "Compras"),
+    ("Gastos", "gastos gasto registrar categoria alquiler servicios envios transporte publicidad empaques salarios otros eliminar borrar borro quitar",
+     "**Gastos:** registra lo que gastas en el negocio con **fecha, categoría** (Alquiler, Servicios, Envíos y transporte, Publicidad, Empaques, Salarios u Otros), **descripción, monto y método de pago**. "
+     "Salen en los reportes y en el flujo de caja; abajo ves los del mes y puedes eliminar uno (con confirmación).", "Gastos"),
+    ("Inventario", "inventario productos pantalla buscar categoria nuevo producto editar eliminar fotos precio costo stock tallas colores catalogo visible",
+     "**Inventario:** lista de productos con foto, precio, stock y categoría; **🔎 buscar** y filtro por *Categoría*. Arriba: **🔗 Enlace del catálogo**, **📥 Importar productos desde Excel o CSV** y **➕ Nuevo producto** "
+     "(nombre, categoría, precio de venta, stock, **precio de costo privado**, tallas, colores, stock de cada una, *Mostrar en el catálogo*, fotos o **📸 cámara**). "
+     "En cada producto, **✏️ Editar** permite cambiar todo, agregar o quitar imágenes (hasta **6**), agregar tallas/colores, ajustar el stock de cada combinación, ocultarlo del catálogo o **Eliminar** (con confirmación).", "Inventario"),
+    ("Tallas y colores (variantes)", "tallas colores variantes talla color combinacion stock por talla",
+     "**Tallas y colores:** al crear un producto escribe *Tallas* y *Colores* separados por coma (S, M, L / Negro, Rojo); se crea **una combinación por cada una** con su propio stock (mismo precio). "
+     "El stock total del producto es la **suma**. En un pedido eliges la talla/color y baja el stock de esa combinación. Para agregar más después: **✏️ Editar → Agregar tallas/colores nuevos**.", "Inventario"),
+    ("Costo, ganancia y margen", "costo precio de costo ganancia margen utilidad estimada privado como se calcula",
+     "**Costo y ganancia:** cada producto tiene **precio de costo** (privado: la clienta nunca lo ve). La ganancia por unidad es **precio − costo**. En **Reportes**, la ganancia estimada del periodo es "
+     "lo vendido menos el costo de lo vendido (con el costo actual de cada producto) y menos los gastos. Los productos **sin costo** (₡0) cuentan como costo cero, por eso conviene ponérselo.", "Reportes"),
+    ("Reportes", "reportes reporte finanzas mes ventas resultado ultimos 6 meses mas vendidos mayor saldo exportar excel",
+     "**Finanzas y Reportes:** elige el **mes** y ves ventas, abonos, compras, gastos y **resultado**; lo **cobrado** (contado + abonos) y lo **por cobrar**; una gráfica de los **últimos 6 meses**; "
+     "los **productos más vendidos** y los **clientes con mayor saldo**. Abajo, **Exportar a Excel** (reporte del mes en 4 hojas, clientes con saldos e inventario).", "Reportes"),
+    ("Exportar e importar Excel", "excel exportar importar importadores importacion xlsx csv descargar plantilla treinta duplicados repetido repetidos existentes dos veces subir lista saldo inicial importado",
+     "**Excel:** *Exportar:* en **Reportes** (reporte del mes, clientes con saldos, inventario) y en **Cobros → todos los que deben**; activa *Preparar…* y baja el .xlsx. "
+     "*Importar clientes* (Clientes): Nombre, Teléfono y Saldo; cada clienta se crea con un cargo «Saldo inicial (importado)» que no cuenta como venta; si el teléfono ya existe se omite. "
+     "*Importar productos* (Inventario): nombre, categoría, precio, costo, stock, tallas, colores; si el nombre ya existe puedes omitirlo o actualizarlo. Las fotos no se importan. Descarga siempre la plantilla, revisa la vista previa y toca *Importar*.", "Inventario"),
+    ("Configuración", "configuracion ajustes nombre del negocio moneda zona horaria whatsapp ubicacion pin lema direccion publica tu nombre",
+     "**Configuración:** nombre del negocio (sale en comprobantes), símbolo de moneda, código de país para WhatsApp, zona horaria, frase de la marca, **dirección pública de la app** (para armar el enlace del catálogo), "
+     "**WhatsApp del negocio** (recibe los pedidos), ubicación, **tu nombre** (con el que te saluda el Asistente) y el **PIN** de acceso. También: respaldo manual, respaldos automáticos y el enlace del catálogo.", "Configuración"),
+    ("PIN y seguridad", "pin seguridad contrasena clave proteger acceso intentos bloqueo cifrado privacidad datos",
+     "**PIN:** se pone en **Configuración** (mínimo 6 dígitos recomendado) y se guarda **cifrado**; sin él, cualquiera con la dirección entra al panel. Tras **8 intentos fallidos en 15 minutos** se bloquea temporalmente. "
+     "El catálogo y el portal de cada clienta **no usan el PIN**: tienen su propio acceso. La app va por HTTPS y tus respaldos están cifrados.", "Configuración"),
+    ("Respaldos", "respaldo respaldos backup copia seguridad automatico github cifrado restaurar descargar db noche clave",
+     "**Respaldos:** (1) manual: **Configuración → 📦 Preparar respaldo → ⬇️ Descargar respaldo (.db)**; (2) automático: cada noche (2:30 a. m.) el servidor sube una copia **cifrada** a tu repositorio **privado** de GitHub y conserva los últimos 60; "
+     "también puedes tocar **🔄 Respaldar ahora**. Sin la **clave de cifrado** no se pueden abrir, así que guárdala aparte. Restaurar se hace en el servidor con `restaurar.sh`.", "Configuración"),
+    ("Saldo a favor", "saldo a favor sobrante pago de mas devolver excedente credito a favor negativo",
+     "**Saldo a favor:** si una clienta paga de más (o abona sin deber nada), lo que sobra queda **a su favor** y se descuenta de su próxima compra a crédito. Se ve como saldo negativo y no cuenta como deuda. "
+     "Si prefieres devolverle el dinero: expediente → **↩️ Registrar devolución**.", "Clientes"),
+    ("Stock: cuándo baja y sube", "stock baja sube descuenta reserva apartar inventario pedido cancelar compra devolver unidades cuando",
+     "**Stock:** baja **apenas guardas un pedido** (contado, crédito o por definir; los de contado ya no esperan a la entrega). Vuelve si **cancelas** el pedido. Sube cuando registras una **compra** con producto y cantidad, o al **editar** el stock a mano. "
+     "No baja de 0. Los **artículos libres** no tocan el inventario. Si faltaba stock al guardar, te avisa.", "Inventario"),
+    ("Cuota quincenal", "cuota quincenal pactada cuanto debe abonar cada quincena definir cambiar",
+     "**Cuota quincenal:** lo que cada clienta se compromete a abonar por quincena. Se define al crear o editar la clienta. En **Cobros** se compara con lo abonado en la quincena para saber cuánto falta por cobrar "
+     "(el menor entre su cuota menos lo abonado y su saldo).", "Clientes"),
+    ("WhatsApp", "whatsapp wasap mensaje enviar recordatorio comprobante codigo estado de cuenta catalogo compartir",
+     "**WhatsApp:** hay botones para enviar con el mensaje ya escrito: el **comprobante de abono** y de pedido, el **estado de cuenta**, el **código de acceso**, los **recordatorios de cobro** y el **catálogo**. "
+     "Llena el *WhatsApp del negocio* en Configuración para recibir los pedidos. En el celular se abre la app; en la computadora, WhatsApp Web.", "Configuración"),
+    ("Comprobantes", "comprobante recibo factura imagen png pdf logo frase abono pedido descargar imprimir",
+     "**Comprobantes:** cada abono y cada pedido genera un comprobante en **imagen PNG y PDF**, con el logo, el nombre del negocio y la frase «¡Nunca dejes de elegirte!». Se descargan o se envían por WhatsApp; "
+     "los recibos de abono llevan número (R-000001…), saldo anterior y nuevo saldo.", "Abonos"),
+    ("Asistente", "asistente chat preguntas ayuda que puedes hacer nombre saludo privacidad",
+     "**Asistente:** este chat. Escribes una pregunta libre y responde con tus datos actuales (clientas, cobros, ventas, compras, gastos, inventario, pedidos) o explica cómo usar la app. "
+     "Solo **consulta**: no registra ni cambia nada, y tus datos no salen del servidor. No muestra PIN, claves ni códigos de clientas.", "Asistente"),
+    ("Salir", "salir cerrar sesion logout desconectar",
+     "**Salir:** el botón al final del menú cierra tu sesión del panel; para volver a entrar hay que escribir el PIN (si lo tiene).", "Inicio"),
+    ("Métodos de pago", "metodos metodo de pago efectivo sinpe movil transferencia tarjeta otro formas de pago cuales hay",
+     "**Métodos de pago:** *Efectivo, SINPE Móvil, Transferencia, Tarjeta y Otro*. Se eligen al registrar un abono, una venta de contado, una compra o un gasto, y sirven para ver en los reportes cuánto entró por cada uno. "
+     "No confundir con la **forma de pago** de un pedido: *Contado*, *Crédito* o *Por definir* (los pedidos hechos por las clientas desde el catálogo).", "Reportes"),
+    ("Cargo manual", "cargo manual agregar a la cuenta articulo fuera del catalogo sumar deuda descripcion monto expediente",
+     "**Cargo manual:** en el expediente de la clienta, **➕ Cargo manual (artículo fuera del catálogo)**: escribes una descripción y un monto y toca **Agregar a la cuenta**. Sirve para sumar a su deuda algo que no está en el inventario. "
+     "No toca el stock. Si fue un error, se borra desde **🗑️ Corregir un movimiento**.", "Clientes"),
+    ("Qué hace cada botón", "boton botones entregar cancelar guardar estado guardar forma registrar abono enviar codigo abrir expediente respaldar ahora liquidar que hace",
+     "**Botones principales:**\n\n- **✅ Entregar** (Pedidos): cierra el pedido como entregado (a contado registra la venta; a crédito ya estaba en la cuenta).\n"
+     "- **Cancelar pedido:** lo anula, quita el cargo de la cuenta y devuelve el stock.\n- **Guardar estado:** cambia el estado (Pendiente, Pedido a proveedor, Recibido…).\n"
+     "- **Guardar forma:** define *Contado* o *Crédito* en un pedido «por definir».\n- **✅ Registrar abono:** guarda el abono y genera el comprobante.\n"
+     "- **Liquidar saldo completo:** pone el monto igual a todo lo que debe.\n- **📲 Enviar código:** manda a la clienta su código por WhatsApp.\n"
+     "- **Abrir expediente:** abre la cuenta completa de la clienta.\n- **🔄 Respaldar ahora:** sube un respaldo cifrado a GitHub en el momento.\n"
+     "- **📦 Preparar respaldo:** arma la copia para descargar tú el archivo .db.", "Pedidos"),
+    ("Cosas que no se pueden", "no se puede limitaciones no hace imposible borrar historial editar abono modificar pedido entregado",
+     "**Límites:** no se puede **editar** un abono: se borra el movimiento y se registra el correcto. Una clienta **con movimientos o pedidos no se puede eliminar** (se corrigen o cancelan primero). "
+     "Un pedido **Entregado** o **Cancelado** está cerrado: no se puede entregar ni cancelar otra vez. Un producto eliminado no se recupera (para esconderlo usa *Mostrar en el catálogo*). Las fotos no se importan por Excel.", "Inicio"),
+]
+
+
+_IDF_MANUAL = None
+_STOP_MANUAL = {"los", "las", "del", "que", "una", "uno", "unos", "unas", "con", "por", "para", "pero", "sus", "mis", "tus", "nos", "les", "esta", "este",
+                "esto", "estos", "estas", "son", "ser", "fue", "hay", "tiene", "tienen", "tengo", "cuando", "como", "cual", "cuales", "pasa", "pasar", "paso",
+                "hace", "hacer", "hago", "puedo", "puede", "pueden", "desde", "sobre", "muy", "mas", "menos", "todo", "toda", "todos", "todas", "ese", "esa",
+                "ver", "dar", "algo", "cada", "tambien", "solo", "sino", "entre", "hasta", "hacia", "donde", "quien", "quienes", "porque", "segun", "ahi",
+                "aqui", "alla", "ahora", "luego", "despues", "antes", "asi", "bien", "mal", "muchos", "muchas", "poco", "pocos", "otra", "otro", "otras", "otros",
+                "dime", "dame", "oye", "favor", "porfa", "gracias", "hola"}
+
+
+def _toks_manual(texto):
+    return [_raiz(w)[:6] for w in re.findall(r"[a-z0-9]+", _norm(texto)) if len(w) >= 3 and w not in _STOP_MANUAL]
+
+
+def _manual(t, minimo=3.0, otros=2, min_palabras=1):
+    """Busca en el MANUAL la sección que mejor responde. Devuelve (texto, pantalla) o None."""
+    global _IDF_MANUAL
+    import math as _m
+    if _IDF_MANUAL is None:
+        docs = []
+        for titulo_, claves, texto, _p in MANUAL:
+            docs.append({"t": set(_toks_manual(titulo_)), "k": set(_toks_manual(claves)), "x": set(_toks_manual(texto))})
+        n = len(docs)
+        df = {}
+        for d in docs:
+            for w in d["t"] | d["k"] | d["x"]:
+                df[w] = df.get(w, 0) + 1
+        _IDF_MANUAL = (docs, {w: _m.log(1 + n / c) for w, c in df.items()})
+    docs, idf = _IDF_MANUAL
+    quiero = set(_toks_manual(t)) - {"como", "hago", "puedo", "para", "sirve", "funciona", "donde", "cual", "explica", "explicame", "app", "pantalla", "seccion", "quiero", "saber", "dime", "necesito", "ensename"}
+    if not quiero:
+        return None
+    pts = []
+    for i, d in enumerate(docs):
+        sc = sum(idf.get(w, 0) * (3 if w in d["t"] else 2 if w in d["k"] else 1 if w in d["x"] else 0) for w in quiero)
+        if sum(1 for w in quiero if w in d["t"] or w in d["k"] or w in d["x"]) < min_palabras:
+            sc = 0
+        pts.append((sc, i))
+    pts.sort(reverse=True)
+    if pts[0][0] < minimo:
+        return None
+    mejor = MANUAL[pts[0][1]]
+    texto = mejor[2]
+    cerca = [MANUAL[i][0] for sc, i in pts[1:1 + otros] if sc >= max(minimo, pts[0][0] * 0.55)]
+    if cerca:
+        texto += "\n\n_Mira también: " + " · ".join(cerca) + "._"
+    return texto, mejor[3]
 
 def _faq(t):
     palabras = set(re.findall(r"[a-z0-9]+", t))
@@ -4502,7 +4680,7 @@ def _normalizar_pregunta(pregunta, filas):
     out = []
     for w in t.split():
         if w.isalpha() and len(w) >= 4 and w not in conocidas and _raiz(w) not in conocidas:
-            c = difflib.get_close_matches(w, nombres, n=1, cutoff=0.82)
+            c = difflib.get_close_matches(w, nombres, n=1, cutoff=0.88) if len(w) >= 5 else []
             if not c:
                 c = [x for x in difflib.get_close_matches(w, candidatas, n=3, cutoff=0.8 if len(w) >= 5 else 0.74)
                      if x[0] == w[0] and abs(len(x) - len(w)) <= 1][:1]
@@ -4596,6 +4774,8 @@ def _responder_uno(pregunta):
                 return "No se puede dividir entre cero. 😅", None, None
             return f"**{a_:g} {op} {b_:g} = {money(round(r_, 2)) if abs(r_) >= 1000 else round(r_, 2)}**", None, None
 
+    if tiene("explicame la app", "explicame todo", "como funciona la app", "como funciona el sistema", "que tiene la app", "que pantallas", "que secciones", "que funciones tiene", "el manual", "manual de uso", "para que sirve la app", "que es compulsivas", "como se usa la app", "tutorial", "guia de uso", "instrucciones"):
+        return MANUAL[0][2], None, "Inicio"
     if tiene("que sabes", "que puedes", "que haces", "que sabe hacer", "en que me puedes ayudar", "como te uso", "como funciona el asistente", "ayuda") and \
             not tiene("como registro", "como hago"):
         return ("Puedo responder, con los datos de tu app, sobre:\n\n"
@@ -4610,8 +4790,16 @@ def _responder_uno(pregunta):
                 "Si me preguntas algo que no encaja con eso, busco tus palabras en todos los datos. Solo consulto: no registro ni cambio nada.", None, None)
 
     es_como = bool(re.match(r"\s*(como|donde|que es|para que|que significa|se puede|puedo)\b", t))
+    es_concepto = bool(re.match(r"\s*(que (pasa|hace|significa|ve|es|son|diferencia|estados|categorias|metodos|muestra|incluye|tiene|pasaria|sucede)|por que|para que|se puede|se pueden|puedo|es seguro|cuando se|cuando baja|cuando sube|cuantas fotos|cuantos intentos|donde (veo|esta|pongo|se)|quien puede|que tan|sirve|que significa)\b", t))
+    if not es_concepto and re.match(r"\s*(el|la|los|las|un|una)\b.*\b(baja|sube|ve|ven|muestra|cuenta|afecta|descuenta|suma|resta|aparece|sale|guarda|borra|cambia|bloquea)\b", t) \
+            and not tiene("cuanto", "cuantos", "cuantas", "quien", "quienes", "total", "lista", "dame"):
+        es_concepto = True
+    if es_concepto and not es_como:
+        r = _guia(t) or _faq(t) or _manual(t, minimo=4.0, min_palabras=2)
+        if r:
+            return r[0], None, r[1]
     if es_como or re.match(r"\s*(que hago para|como puedo|como se|me explicas|explicame|ensename|dime como|quiero saber como|necesito saber como|donde)\b", t):
-        r = _guia(t) or _faq(t)
+        r = _guia(t) or _faq(t) or _manual(t)
         if r:
             return r[0], None, r[1]
 
@@ -5086,7 +5274,7 @@ def _responder_uno(pregunta):
         return ("**Datos del negocio:**\n\n" + f"- Nombre: {d['nombre']}\n- WhatsApp: {d['whatsapp_negocio']}\n"
                 f"- Dirección pública de la app: {d['direccion_publica_de_la_app']}\n- PIN configurado: {'sí' if d['tiene_pin'] else 'no'}",
                 None, "Configuración")
-    r = _faq(t)
+    r = _faq(t) or _manual(t, minimo=4.5, min_palabras=2)
     if r:
         return r[0], None, r[1]
     g_ = _busqueda_general(t)

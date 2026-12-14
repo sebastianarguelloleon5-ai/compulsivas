@@ -34,7 +34,10 @@ fi
 cd "$REPO_DIR"
 git config user.name  "Respaldos Compulsivas"
 git config user.email "respaldos@compulsivas.local"
-git pull --quiet --rebase 2>/dev/null || true
+RAMA="$(git symbolic-ref --short HEAD)"
+# Igualar con lo que hay en GitHub (el historial se reescribe cada noche, así que no se hace «pull --rebase»)
+git fetch --quiet origin 2>/dev/null || true
+if git rev-parse --verify --quiet "origin/$RAMA" >/dev/null; then git reset --quiet --hard "origin/$RAMA"; fi
 
 # 2) Copia consistente de la base (segura aunque la app esté en uso)
 sqlite3 "$DB" ".backup '$TMP/copia.db'"
@@ -53,8 +56,20 @@ cp "$TMP/$NOMBRE" "respaldos/$NOMBRE"
 # conservar solo los últimos $KEEP
 ls -1t respaldos/*.enc 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r git rm -q --
 git add -A
-git commit -q -m "Respaldo $NOMBRE"
-git push --quiet origin HEAD
+if [ "${BACKUP_LIMPIAR_HISTORIAL:-1}" = "1" ]; then
+  # Los respaldos viejos que se quitan de la carpeta seguirían ocupando espacio en el historial de GitHub.
+  # Se deja un solo commit con los últimos $KEEP respaldos y se descarta todo lo anterior.
+  git checkout -q --orphan limpio
+  git commit -q -m "Respaldos hasta $NOMBRE"
+  git branch -q -D "$RAMA" 2>/dev/null || true
+  git branch -q -m "$RAMA"
+  git push --quiet --force origin "$RAMA"
+  git reflog expire --expire=now --all
+  git gc --quiet --prune=now
+else
+  git commit -q -m "Respaldo $NOMBRE"
+  git push --quiet origin HEAD
+fi
 
 TAM="$(numfmt --to=iec "$BYTES")"
 estado true "$NOMBRE" "$TAM" "ok"

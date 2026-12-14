@@ -4192,7 +4192,7 @@ FAQ = [
      "**Importar desde Excel/CSV:** en **Inventario → Importar productos** y en **Clientes → Importar clientes con su saldo**. "
      "Descarga la plantilla, llénala, súbela, revisa la vista previa y toca *Importar*. Si algo ya existe (mismo nombre o teléfono) se omite. "
      "Las fotos no se importan: se suben después.", "Inventario"),
-    ({"exportar", "descargar", "excel", "reporte", "reportes"}, {"exportar", "descargar", "bajar", "sacar", "reporte", "reportes"},
+    ({"exportar", "descargar", "excel", "reporte", "reportes"}, {"exportar", "descargar", "bajar", "sacar", "reporte", "reportes", "descargo", "exporto", "bajo", "saco", "donde", "como"},
      "**Exportar a Excel:** en **Reportes → Exportar a Excel** (reporte del mes en 4 hojas, clientes con saldos e inventario) y en "
      "**Cobros → Todos los que deben**. Activa el interruptor *Preparar…* y baja el archivo.", "Reportes"),
     ({"respaldo", "respaldos", "backup", "copia", "seguridad"}, {"respaldo", "respaldos", "backup", "copia", "copias", "restaurar"},
@@ -4467,6 +4467,8 @@ def _responder_uno(pregunta):
 
     n_top = None
     mt = re.search(r"\b(?:los|las|top|primeros|primeras|ultimos|ultimas)?\s*(\d{1,2})\s+(?:clientes|productos|pedidos|abonos|gastos|compras)", t)
+    if not mt:
+        mt = re.search(r"\b(?:top|los|las|primeros|primeras)\s+(\d{1,2})\b(?=\s+(?:que|mas|de|con|mejores|peores))", t)
     if mt:
         n_top = max(1, min(int(mt.group(1)), 50))
 
@@ -4534,7 +4536,7 @@ def _responder_uno(pregunta):
         d = herr_info_negocio({})
         return (f"**WhatsApp del negocio:** {d['whatsapp_negocio']}. Si guardaste datos de pago, los ves en **Configuración**. "
                 "(Por seguridad no muestro claves ni el PIN.)", None, "Configuración")
-    if tiene("como voy", "como me va", "como me fue", "como nos fue", "como nos va", "como te fue", "cuanto dinero tengo", "cuanta plata tengo", "cuanto tengo hoy", "dinero hoy"):
+    if tiene("cuanto me queda", "cuanto llevo", "como voy", "como me va", "como me fue", "como nos fue", "como nos va", "como te fue", "cuanto dinero tengo", "cuanta plata tengo", "cuanto tengo hoy", "dinero hoy"):
         ini, fin, et = _periodo(t, hoy)
         if et == "este mes" and tiene("hoy", "dinero hoy", "tengo hoy"):
             ini, fin, et = hoy, hoy, "hoy"
@@ -4863,14 +4865,14 @@ def _responder_uno(pregunta):
     if toks:
         punt = []
         for pr in q("SELECT id, nombre, categoria, precio, costo, stock FROM productos"):
-            nn = _norm(pr["nombre"])
+            nn = _norm(f"{pr['nombre']} {pr['categoria'] or ''}")
             n = sum(1 for w in toks if _raiz(w) in nn)
             if n:
                 punt.append((n, pr))
         if punt:
             tope = max(n for n, _ in punt)
             hallados = [pr for n, pr in punt if n == tope]
-            if len(hallados) <= 15:
+            if len(hallados) <= 60:
                 return (f"Encontré **{len(hallados)} producto(s)**:",
                         [{"Producto": pr["nombre"], "Precio": money(pr["precio"]), "Stock": pr["stock"],
                           "Categoría": pr["categoria"] or "—"} for pr in hallados], "Inventario")

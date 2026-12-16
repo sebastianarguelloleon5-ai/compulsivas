@@ -625,6 +625,18 @@ def crear_pedido(cliente_id, forma_pago, metodo, items, nota, entregar_ya):
     return pid
 
 
+def datos_web(nota):
+    """Nombre y teléfono que dejó una persona sin código al pedir desde el catálogo público (van dentro de la nota)."""
+    m = re.search(r"Nombre: (.*?)(?: · Tel: (.*?))?(?: · |$)", nota or "")
+    return ((m.group(1) or "").strip(), (m.group(2) or "").strip()) if m else ("", "")
+
+
+def asignar_cliente(pid, cid):
+    """Liga un pedido hecho desde el catálogo público a una clienta (necesario para cobrarlo a crédito)."""
+    with tx() as c:
+        c.execute("UPDATE pedidos SET cliente_id=? WHERE id=? AND cliente_id IS NULL", (cid, pid))
+
+
 def definir_forma_pago(pid, forma, metodo):
     with tx() as c:
         c.execute("UPDATE pedidos SET forma_pago=?, metodo=? WHERE id=?",
@@ -2309,7 +2321,8 @@ def page_pedidos():
         return
     for p in pedidos:
         with st.container(border=True):
-            quien = p["cliente"] or "Cliente de contado"
+            nom_web, tel_web = datos_web(p["nota"]) if not p["cliente"] else ("", "")
+            quien = p["cliente"] or (f"{nom_web} (catálogo)" if nom_web else "Cliente de contado")
             st.markdown(flat(
                 f'<div class="chead"><span class="cname">Pedido #{p["id"]} · {h(quien)}</span>'
                 f'<span class="badge {TONO_ESTADO[p["estado"]]}">{h(p["estado"])}</span></div>'
@@ -2326,8 +2339,27 @@ def page_pedidos():
                 if e2.toggle("🧾 Ver comprobante", key=f"tcomp_{p['id']}"):
                     mostrar_comprobante_pedido(p["id"], f"l{p['id']}")
                 panel_fotos_pedido(p)
+            if p["estado"] in ACTIVOS and p["cliente"] is None and nom_web:
+                st.warning(f"🛍️ Pedido hecho desde el catálogo público por **{nom_web}**"
+                           + (f" · {tel_web}" if tel_web else "") + ". Para cobrarlo a crédito, ligalo a una clienta.")
+                if tel_web:
+                    st.link_button("💬 Escribirle por WhatsApp", wa_link(tel_web, f"Hola {nom_web} 👋, recibimos tu pedido #{p['id']} de {CFG['nombre_negocio']}."))
+                cl = q("SELECT id, nombre FROM clientes ORDER BY nombre COLLATE NOCASE")
+                a1, a2, a3 = st.columns([3, 1, 1])
+                sel = a1.selectbox("Clienta", [r["id"] for r in cl], key=f"as_{p['id']}", label_visibility="collapsed",
+                                   format_func=lambda i: next(r["nombre"] for r in cl if r["id"] == i)) if cl else None
+                if sel and a2.button("Ligar", key=f"asb_{p['id']}"):
+                    asignar_cliente(p["id"], sel)
+                    flash(f"Pedido #{p['id']} ligado a la clienta.")
+                    st.rerun()
+                if a3.button("➕ Crear clienta", key=f"asn_{p['id']}", help="Crea una clienta nueva con este nombre y teléfono"):
+                    nuevo_id = ex("INSERT INTO clientes(nombre, telefono, cuota_quincenal, creado) VALUES (?,?,?,?)",
+                                  (nom_web, tel_web, 0, ahora().strftime(FMT)))
+                    asignar_cliente(p["id"], nuevo_id)
+                    flash(f"Clienta «{nom_web}» creada y ligada al pedido #{p['id']}.")
+                    st.rerun()
             if p["estado"] in ACTIVOS and p["forma_pago"] == "Por definir":
-                st.info("Pedido hecho por el cliente desde su panel. Elige cómo se cobra para poder entregarlo.")
+                st.info("Pedido hecho por el cliente desde el catálogo o su panel. Elige cómo se cobra para poder entregarlo.")
                 f1, f2, f3 = st.columns(3)
                 forma_n = f1.selectbox("Forma de pago", ["Contado", "Crédito"], key=f"fp_{p['id']}")
                 met_n = f2.selectbox("Método (contado)", METODOS, key=f"fm_{p['id']}")
@@ -3098,6 +3130,16 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
     if aviso:
         st.warning(aviso)
 
+    web = st.session_state.get("cat_web_ok")
+    if web and not cliente_id:
+        st.success(f"✅ ¡Pedido #{web[0]} enviado! El negocio ya lo recibió y te contactará para confirmarte. "
+                   "Si quieres, avísales también por WhatsApp.")
+        if CFG["whatsapp_negocio"]:
+            st.link_button("📲 Avisar al negocio por WhatsApp", wa_link(CFG["whatsapp_negocio"], web[1]), type="primary")
+        if st.button("Seguir mirando el catálogo", key="cat_seguir_web"):
+            st.session_state.pop("cat_web_ok", None)
+            st.rerun()
+
     conf = st.session_state.get("cat_confirmado")
     if conf and cliente_id and conf[0] == cliente_id:
         st.success(f"✅ ¡Pedido #{conf[1]} registrado! Lo verás en «Mis pedidos». "
@@ -3163,12 +3205,39 @@ def catalogo_contenido(nombre_cliente=None, cliente_id=None):
                                                           msg + f"\n(Pedido #{npid} registrado en la app)")
                     st.rerun()
                 st.caption("Al confirmar, tu pedido queda registrado y lo verás en «Mis pedidos».")
-            elif CFG["whatsapp_negocio"]:
-                st.link_button("📲 Enviar pedido por WhatsApp", wa_link(CFG["whatsapp_negocio"], msg),
-                               type="primary")
-                st.caption("Se abrirá WhatsApp con tu pedido listo. Te confirmaremos disponibilidad.")
             else:
-                st.warning("El negocio aún no configuró su WhatsApp para recibir pedidos.")
+                tel = st.text_input("Tu teléfono / WhatsApp", key="cat_tel", placeholder="Para confirmarte el pedido")
+                n_hechos = st.session_state.get("cat_web_pedidos", 0)
+                if n_hechos >= 3:
+                    st.warning("Ya enviaste varios pedidos. Escríbenos por WhatsApp para completar los siguientes.")
+                elif st.button("✅ Confirmar mi pedido", type="primary", key="cat_confirmar_web"):
+                    if not nombre.strip() or len(re.sub(r"\D", "", tel)) < 8:
+                        st.error("Escribe tu nombre y tu teléfono para poder confirmarte el pedido.")
+                    else:
+                        its = [{"pid": k[0], "vid": k[1] or None,
+                                "nombre": pmap[k[0]]["nombre"] + (f" ({etiqueta_variante(vmap[k[1]])})" if k[1] else ""),
+                                "precio": float(pmap[k[0]]["precio"]), "cant": v}
+                               for k, v in carro.items()]
+                        falt = faltantes_stock(its)
+                        if falt:
+                            for fpid, _, _, disp in falt:
+                                if disp > 0:
+                                    carro[fpid] = disp
+                                else:
+                                    carro.pop(fpid, None)
+                            st.session_state["cat_aviso"] = (
+                                "Algunos productos ya no tienen suficiente stock y ajustamos tu pedido: "
+                                + ", ".join(f"{n} (quedan {d})" for _, n, _, d in falt)
+                                + ". Revísalo y vuelve a confirmar.")
+                            st.rerun()
+                        nota_w = ("Desde el catálogo · Nombre: " + nombre.strip()[:60] + " · Tel: " + tel.strip()[:25]
+                                  + (f" · {nota.strip()[:200]}" if nota.strip() else ""))
+                        npid = crear_pedido(None, "Por definir", None, its, nota_w, False)
+                        st.session_state["cat_web_pedidos"] = n_hechos + 1
+                        st.session_state["cat_cart"] = {}
+                        st.session_state["cat_web_ok"] = (npid, msg + f"\n(Pedido #{npid} registrado en la app)")
+                        st.rerun()
+                st.caption("Al confirmar, tu pedido le llega al negocio y lo aparta mientras te contactan.")
 
     if not prods:
         st.info("Pronto tendremos productos disponibles. ¡Vuelve a visitarnos!")

@@ -61,7 +61,8 @@ DEFAULTS = {
     "whatsapp_negocio": "",
     "ubicacion": "",
     "nombre_admin": "Kimberly",
-    "dia_corte": "16",   # día en que empieza la 2.ª quincena (la 1.ª empieza el día 1)
+    "dia_corte": "16",   # día en que empieza la 2.ª quincena
+    "dia_corte1": "1",   # día en que empieza la 1.ª quincena
 }
 # (nombre, icono material) — mismo orden que el menú de la imagen
 PAGES = [("Inicio", "home"), ("Clientes", "group"), ("Pedidos", "assignment"),
@@ -365,20 +366,35 @@ def con_hora(d):
     return datetime.combine(d, ahora().time()).strftime(FMT)
 
 
+def cortes():
+    """(día en que empieza la 1.ª quincena, día en que empieza la 2.ª). Por defecto 1 y 16; la dueña los acomoda a su gusto."""
+    def _n(k, por_defecto):
+        try:
+            return int(float(CFG.get(k) or por_defecto))
+        except (TypeError, ValueError):
+            return por_defecto
+    a = min(max(_n("dia_corte1", 1), 1), 27)
+    b = min(max(_n("dia_corte", 16), a + 1), 28)
+    return a, b
+
+
 def dia_corte():
-    """Día en que empieza la segunda quincena (configurable; por defecto 16 → quincenas 1-15 y 16-fin de mes)."""
-    try:
-        return min(max(int(float(CFG.get("dia_corte") or 16)), 2), 28)
-    except (TypeError, ValueError):
-        return 16
+    return cortes()[1]
+
+
+def _mes_mas(d, k, dia):
+    m = d.month - 1 + k
+    return date(d.year + m // 12, m % 12 + 1, dia)
 
 
 def quincena(d):
-    """Q1: del 1 al día anterior al corte · Q2: del día de corte a fin de mes (corte configurable, por defecto 16)."""
-    c = dia_corte()
-    if d.day < c:
-        return d.replace(day=1), d.replace(day=c - 1), 1
-    return d.replace(day=c), d.replace(day=calendar.monthrange(d.year, d.month)[1]), 2
+    """Devuelve (inicio, fin, número). Las quincenas empiezan los días a y b de cada mes (por defecto 1 y 16)."""
+    a, b = cortes()
+    if d.day >= b:
+        return d.replace(day=b), _mes_mas(d, 1, a) - timedelta(days=1), 2
+    if d.day >= a:
+        return d.replace(day=a), d.replace(day=b - 1), 1
+    return _mes_mas(d, -1, b), d.replace(day=a) - timedelta(days=1), 2
 
 
 def quincena_anterior(d):
@@ -387,21 +403,26 @@ def quincena_anterior(d):
 
 
 def _ajustar_quincena(texto):
-    """Si cambiaron el día de corte, los textos del Asistente (escritos con 1 y 16) se actualizan."""
-    c = dia_corte()
-    if c == 16 or not texto:
+    """Si cambiaron los cortes, los textos del Asistente (escritos con 1 y 16) se actualizan."""
+    a, b = cortes()
+    if (a, b) == (1, 16) or not texto:
         return texto
-    a, b = str(c - 1), str(c)
-    for viejo, nuevo in (("días **1 y 16**", f"días **1 y {b}**"), ("días 1 y 16", f"días 1 y {b}"), ("**1 al 15** y **16 a fin de mes**", f"**1 al {a}** y **{b} a fin de mes**"),
-                         ("del 1 al 15 y del 16 a fin de mes", f"del 1 al {a} y del {b} a fin de mes"), ("del 1 al 15, o del 16 a fin de mes", f"del 1 al {a}, o del {b} a fin de mes"),
-                         ("1 al 15", f"1 al {a}"), ("1 y 16", f"1 y {b}"), ("día 16", f"día {b}"), ("16 a fin de mes", f"{b} a fin de mes")):
+    fin2 = "fin de mes" if a == 1 else f"{a - 1} del mes siguiente"
+    for viejo, nuevo in (("días **1 y 16**", f"días **{a} y {b}**"), ("días 1 y 16", f"días {a} y {b}"),
+                         ("**1 al 15** y **16 a fin de mes**", f"**{a} al {b - 1}** y **{b} al {fin2}**"),
+                         ("del 1 al 15 y del 16 a fin de mes", f"del {a} al {b - 1} y del {b} al {fin2}"),
+                         ("del 1 al 15, o del 16 a fin de mes", f"del {a} al {b - 1}, o del {b} al {fin2}"),
+                         ("1 al 15", f"{a} al {b - 1}"), ("1 y 16", f"{a} y {b}"), ("día 16", f"día {b}"),
+                         ("16 a fin de mes", f"{b} al {fin2}")):
         texto = texto.replace(viejo, nuevo)
     return texto
 
 
 def quincena_label(d):
     ini, fin, n = quincena(d)
-    return f"Quincena {n} · {ini.day} al {fin.day} de {MESES[d.month - 1]} {d.year}"
+    if ini.month == fin.month:
+        return f"Quincena {n} · {ini.day} al {fin.day} de {MESES[fin.month - 1]} {fin.year}"
+    return f"Quincena {n} · {ini.day} de {MESES[ini.month - 1]} al {fin.day} de {MESES[fin.month - 1]} {fin.year}"
 
 
 def mes_rango(d):
@@ -3034,7 +3055,7 @@ def page_reportes():
             ("Gastos", money(q_gastos), "red"),
             ("Resultado (ventas − compras − gastos)", money(q_res), "green" if q_res >= 0 else "red"),
         ])
-        st.caption(f"Del {fecha_corta(qi.isoformat())} al {fecha_corta(qf.isoformat())}. Los cortes se cambian en Configuración → Quincenas.")
+        st.caption(f"Del {fecha_corta(qi.isoformat())} al {fecha_corta(qf.isoformat())}. Los cortes se cambian en Configuración.")
     ini, fin = selector_mes("rep")
     ventas, compras, gastos = ventas_rango(ini, fin), compras_rango(ini, fin), gastos_rango(ini, fin)
     cobrado = abonos_rango(ini, fin) + _suma("SELECT SUM(total) FROM ventas_contado "
@@ -3541,10 +3562,7 @@ def bloque_enlace_cliente(cid, r):
 
 
 def proximo_corte(hoy):
-    c = dia_corte()
-    if hoy.day < c:
-        return hoy.replace(day=c)
-    return date(hoy.year + (hoy.month == 12), hoy.month % 12 + 1, 1)
+    return quincena(hoy)[1] + timedelta(days=1)
 
 
 def tarjeta_pedido_cliente(pd_):
@@ -3708,9 +3726,14 @@ def page_config():
         ubic = st.text_input("Ubicación (se muestra en el catálogo)", CFG["ubicacion"],
                              placeholder="La Rita de Guápiles")
         nombre_adm = st.text_input("Tu nombre (el Asistente te saluda con él)", CFG["nombre_admin"], placeholder="Kimberly")
-        corte2 = st.number_input("Quincenas: día en que empieza la 2.ª quincena", min_value=2, max_value=28, value=dia_corte(), step=1,
-                                 help="La 1.ª quincena siempre empieza el día 1. Con 16 (lo normal): 1 al 15 y 16 a fin de mes. "
-                                      "Con 20: 1 al 19 y 20 a fin de mes. Cambia los cortes de Cobros, Finanzas y el Asistente.")
+        q_a, q_b = cortes()
+        qc1, qc2 = st.columns(2)
+        corte1 = qc1.number_input("Quincenas: día en que EMPIEZA la 1.ª", min_value=1, max_value=27, value=q_a, step=1,
+                                  help="Lo normal es 1. Si pones 5, la 1.ª empieza el día 5.")
+        corte2 = qc2.number_input("Quincenas: día en que EMPIEZA la 2.ª", min_value=2, max_value=28, value=q_b, step=1,
+                                  help="Lo normal es 16. Debe ser mayor que el día de la 1.ª. Cada quincena termina el día antes de que empiece la siguiente. "
+                                       "Ejemplos: 1 y 16 → 1 al 15 y 16 a fin de mes · 5 y 20 → 5 al 19 y 20 al 4 del mes siguiente.")
+        st.caption("Cambia los cortes de Cobros, Finanzas, avisos y el Asistente. Las quincenas anteriores se recalculan con las nuevas fechas.")
         pin = st.text_input("PIN de acceso nuevo (déjalo vacío para no cambiarlo)", type="password",
                             help="Se guarda cifrado. Usa al menos 6 dígitos.")
         quitar_pin = st.checkbox("Quitar el PIN (la app quedará sin protección)", value=False) if CFG["pin"] else False
@@ -3728,7 +3751,7 @@ def page_config():
                           "pin": "" if quitar_pin else (hash_pin(pin.strip()) if pin.strip() else CFG["pin"]),
                           "url_publica": url_pub.strip().rstrip("/"),
                           "whatsapp_negocio": wa_neg.strip(), "ubicacion": ubic.strip(),
-                          "nombre_admin": nombre_adm.strip()[:30], "dia_corte": str(int(corte2)),
+                          "nombre_admin": nombre_adm.strip()[:30], "dia_corte": str(max(int(corte2), int(corte1) + 1)), "dia_corte1": str(int(corte1)),
                           "lema": lema.strip() or DEFAULTS["lema"]})
                 flash("Configuración guardada.")
                 st.rerun()
@@ -5201,7 +5224,7 @@ def _responder_uno(pregunta):
     if tiene("proximo corte", "siguiente corte", "cuando es el corte", "cuando toca cobrar", "cuando cobro", "que quincena", "en que quincena", "dias para el corte", "cuando es la quincena"):
         nc = _proximo_corte(hoy)
         return (f"Hoy es {_fd(hoy)}, estamos en la **quincena {quincena(hoy)[2]}** ({_fd(ini_q)} al {_fd(fin_q)}). "
-                f"El próximo corte es el **{_fd(nc)}** (en {(nc - hoy).days} día(s)). Los cortes son los días 1 y {dia_corte()}.", None, "Cobros")
+                f"El próximo corte es el **{_fd(nc)}** (en {(nc - hoy).days} día(s)). Los cortes son los días {cortes()[0]} y {cortes()[1]}.", None, "Cobros")
     if tiene("estado de los pedidos", "pedidos por estado", "cuantos pedidos"):
         rows = q("SELECT estado, COUNT(*) n, SUM(total) t FROM pedidos GROUP BY estado ORDER BY n DESC")
         return "Pedidos por estado:", [{"Estado": r["estado"], "Cantidad": r["n"], "Total": money(r["t"])} for r in rows], "Pedidos"
